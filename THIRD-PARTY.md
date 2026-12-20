@@ -32,4 +32,20 @@ SOFTWARE.
 ## VirtualDJ plugin SDK
 
 `plugin/sdk` contains header files of the VirtualDJ plugin SDK, (c) Atomix Productions.
-This project is not affiliated with Atomix Productions.
+They are not covered by this project's licence. This project is not affiliated with Atomix Productions.
+
+## Python
+
+The release package includes the unmodified embeddable Python from <https://www.python.org/>, under the PSF licence.
+Its terms, and those of the libraries inside it, are in `python/LICENSE.txt`.
+
+## Downloaded on the first start
+
+These are not part of this project or its package. The service downloads them from their publishers and runs the
+programs as separate processes.
+
+- ffmpeg, GPL version 3 build: <https://www.gyan.dev/ffmpeg/builds/>
+- FluidSynth, LGPL version 2.1 or later: <https://www.fluidsynth.org/>
+- MuseScore General SoundFont, MIT licence. Copyright (c) 2000-2002, 2008 Frank Wen, 2014-17 Michael Cowgill,
+  2018-20 S. Christian Collins. Full licence and credits:
+  <https://ftp.osuosl.org/pub/musescore/soundfont/MuseScore_General/MuseScore_General_License.md>

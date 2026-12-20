@@ -1,6 +1,7 @@
 __pycache__/
 data/
 tools/
+dist/
 plugin/build/
 Karaoke Videos/
 Basi Karaoke/

@@ -1,85 +1,106 @@
 # VDJ Karaoke
 
-Converts MIDI/KAR backing tracks to karaoke MP4 videos that VirtualDJ can load on a deck.
+Use your MIDI/KAR songs as karaoke videos in VirtualDJ. VDJ Karaoke turns each song into an MP4 with the music and the
+lyrics in time. You can browse your library in VirtualDJ, and a song that is not converted yet is converted when you
+load it.
 
-## Setup
+## What you need
 
-Requires Windows and Python 3.12 or later.
+- 64-bit Windows 10 or 11.
+- Your own MIDI (`.mid`) or KAR (`.kar`) songs. No songs are included.
+- An internet connection the first time, to download about 165 MB.
+- VirtualDJ. To browse the songs inside VirtualDJ you need a **Pro** licence. [Without Pro](#without-virtualdj-pro)
+  you can still convert the songs and play the videos.
 
-1. Run `.\setup.ps1` in PowerShell. If you do not have ffmpeg, FluidSynth and
-   a SoundFont, it downloads them into `tools/`, and so does `start.bat` the first time (about 165 MB).
-   If Windows blocks the script: `powershell -ExecutionPolicy Bypass -File setup.ps1`
-2. For better sound, put your own General MIDI SoundFont (`.sf2`) in this folder or choose it in the control panel.
-   Otherwise the basic one, MuseScore General, is used.
+## Install
 
-The VirtualDJ plugin needs a VirtualDJ **Pro** licence: VirtualDJ offers Online Source plugins to Pro users only.
-Without it, convert the songs in the control panel and open the `Karaoke Videos` folder in VirtualDJ's browser.
+1. Download `VDJ-Karaoke-VERSION.zip` from the [Releases](../../releases) page and extract the whole folder, for example
+   to Documents. Do not run it from inside the zip.
+2. Open `start.bat`. The control panel opens in your browser. The first time, wait until the downloads finish:
+   ffmpeg, FluidSynth and a basic SoundFont.
+3. In **Settings**, choose your song folder and the folder for the videos, then press **Save settings**.
+4. Restart VirtualDJ. "VDJ Karaoke" is under **Online Music**.
 
-To build the plugin you also need the Microsoft C++ Build Tools ("Desktop development with C++").
-Run:
+Open `start.bat` again each time you want to use it. Its window closes by itself and the service keeps running.
+To stop it, press **Stop service** in the control panel or open `stop.bat`.
 
-```powershell
-.\plugin\build.ps1
-```
+## Get better sound
 
-`start.bat` then copies the plugin into VirtualDJ when it is missing or out of date. Close VirtualDJ before an update.
+A SoundFont contains the instruments that play your MIDI files, so it decides how the songs sound. The basic one is
+MuseScore General. If you have a better General MIDI SoundFont (`.sf2` or `.sf3`), choose it in **Settings** before you
+convert your library: videos that are ready keep the old sound until you rebuild them.
 
-## Control panel
+## Name your songs
 
-Run `start.bat`. It starts the local service and opens <http://127.0.0.1:8766/>, where you
-choose the song folder, SoundFont, video encoder and CPU limit, and convert songs ahead of
-a set. Its window closes once the service is running in the background. To stop the service, use
-"Stop service" in the control panel or run `stop.bat`, also before you update these files.
+Name the files `Artist - Title.mid` to get the right artist and title in the list and on the title screen.
 
-One song is converted at a time. A song requested by a deck pauses the batch and goes first.
+## Use it in VirtualDJ
 
-## Command line
+- **All songs** lists your library, **Ready to play** lists the songs already converted, and your own folders follow.
+- Load a song on a deck. If it is not converted yet, VirtualDJ waits for the conversion, usually less than half a minute.
+- Right-click a song to convert it now, rebuild its video or stop the conversion. Right-click a folder to convert all of it.
+- The comment says whether the song has lyrics. To see which songs are converted, open **Ready to play**.
 
-```powershell
-python convert.py "C:\Karaoke"
-```
+**Before a live set, convert your songs in advance** with **Convert all songs** in the control panel.
 
-Name files `Artist - Title.mid` to get the right title screen. Videos are written to `Karaoke Videos`. Songs that are already converted are skipped.
+## Without VirtualDJ Pro
 
-| Option | Effect |
+Convert the songs in the control panel, then open your video folder in VirtualDJ's browser and play the videos like any
+other file.
+
+## Settings
+
+| Setting | What it does |
 | --- | --- |
-| `--encoder NAME` | `auto` (default), `nvenc`, `quicksync` or `cpu`. Falls back to the CPU when the hardware is missing or fails |
-| `--cpus N` | Logical CPUs to use, least powerful first (default: 4) |
-| `--fast` | Use every CPU. Quicker, but do not run it during a live set |
-| `--force` | Rebuild existing videos, for example after changing the SoundFont |
-| `--sf2 FILE` | Use a specific SoundFont |
-| `--output FOLDER` | Write videos somewhere else |
+| Song folder | Your MIDI/KAR files. Subfolders are included |
+| Video folder | Where the videos are saved |
+| SoundFont | The instruments used to play the songs |
+| Video encoder | Leave it on Automatic. It uses the graphics card when it can, otherwise the CPU |
+| CPU limit | How much of the processor a conversion may use. Keep it low while you play |
 
-## CPU usage
+## Free some space
 
-By default the converter and the tools it starts are confined to 4 logical CPUs and run
-at low priority. On Intel hybrid processors these are the efficiency cores, which leaves
-the performance cores to VirtualDJ. Prepare the set beforehand with `--fast` when possible.
+A video takes about 4 MB per minute. **Converted videos** in the control panel shows the space used, and **Delete all…**
+frees it. This deletes for good, but only videos made by this program: your songs and other videos are not touched.
 
-## How it works
+## Update
 
-| File | Role |
+Open `stop.bat`, close VirtualDJ and extract the new version over the old one. Your settings are kept. Then open
+`start.bat`, which also updates the plugin in VirtualDJ.
+
+## If something goes wrong
+
+| Problem | What to do |
 | --- | --- |
-| `convert.py` | Reads lyrics and timing, synthesizes the audio and renders the video |
-| `server.py` | Local service: song index, queue, settings, video streaming |
-| `web/index.html` | Control panel |
-| `get_tools.py` | Downloads ffmpeg, FluidSynth and a basic SoundFont when they are missing |
-| `browse.py` | Opens the Windows dialog behind the "Browse" buttons |
-| `plugin/` | VirtualDJ plugin, build script and SDK headers |
-| `data/` | Settings, song index and log; created on first run |
+| Windows warns about `start.bat` | The file is not signed. If you downloaded it from this project, choose **More info**, then **Run anyway** |
+| "VDJ Karaoke" is not in VirtualDJ | Check that you have VirtualDJ Pro, open `start.bat`, then restart VirtualDJ |
+| VirtualDJ shows "Not running: open start.bat" | The service is stopped. Open `start.bat` |
+| A red box in the control panel | It says what is missing, such as a folder that is not set |
+| A download fails | Check the internet connection, then open `stop.bat` and `start.bat` |
+| A song fails to convert | Search for it in the control panel to read the reason. Often the file is damaged or is not a real MIDI file |
+| A video has the old sound | Rebuild it: right-click the song in VirtualDJ, or search for it in the control panel |
 
-The service only listens on `127.0.0.1` and refuses requests from other web sites. The
-plugin uses these plain-text routes (tab-separated fields, one item per line):
+The full messages are in `data/server.log` and `data/start.log`.
 
-- `/api/vdj/folders`: id, name
-- `/api/vdj/folder/ID` and `/api/vdj/search?q=TEXT`: id, title, artist, seconds, comment, video (1/0), karaoke (1/0)
-- `/api/vdj/stream/ID`: converts the song if needed, then returns the address of the video
+## Privacy
 
-Run the tests with `python -m unittest discover tests`.
+The service runs only on your computer and cannot be reached from other devices. It goes online only to download the
+programs it needs.
 
-## Status
+## For developers
 
-Working: converter, local service and control panel. The VirtualDJ plugin loads and
-lists the song folders; loading songs on a deck has not been confirmed yet.
+See [DEVELOPMENT.md](DEVELOPMENT.md) for the command line, the source code and how to build the plugin.
 
-See [THIRD-PARTY.md](THIRD-PARTY.md) for third-party notices.
+## Licence
+
+Copyright (C) 2026 Luca Giovannesi
+
+VDJ Karaoke is free software: you can redistribute it and/or modify it under the terms of the GNU General Public
+License, version 3, as published by the Free Software Foundation. It comes without any warranty. See [LICENSE](LICENSE).
+
+Additional permission under section 7 of the GNU GPL version 3: you may combine the plugin with the VirtualDJ plugin
+SDK and with VirtualDJ, or a modified version of either, and convey the resulting work. The source code you must
+provide does not include the source code of VirtualDJ or of its SDK.
+
+The licence does not cover the files in `plugin/sdk`, which belong to Atomix Productions.
+See [THIRD-PARTY.md](THIRD-PARTY.md) for these and the other third-party parts.

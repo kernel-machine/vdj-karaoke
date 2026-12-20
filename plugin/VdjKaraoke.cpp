@@ -1,4 +1,10 @@
 // VDJ Karaoke: online source plugin for VirtualDJ.
+// Copyright (C) 2026 Luca Giovannesi. Parts (c) 2026 rcsy-px, MIT licence: see THIRD-PARTY.md.
+//
+// Free software under the GNU GPL version 3, without any warranty: see LICENSE.
+// Additional permission under section 7 of the GNU GPL version 3: you may combine this plugin with the
+// VirtualDJ plugin SDK and with VirtualDJ, or a modified version of either, and convey the resulting work.
+// The source code you must provide does not include the source code of VirtualDJ or of its SDK.
 //
 // Deliberately thin: it forwards every request to the local service (server.py),
 // so browsing rules, conversion and errors can change without rebuilding it.

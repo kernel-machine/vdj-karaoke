@@ -1,8 +1,13 @@
 # Builds the VirtualDJ plugin with the Microsoft C++ compiler.
 #   .\plugin\build.ps1            build only
 #   .\plugin\build.ps1 -Install   build and copy it to VirtualDJ
-param([switch]$Install, [string]$Version = 'dev')
+param([switch]$Install)
 $ErrorActionPreference = 'Stop'
+
+# server.py holds the version of the whole project.
+$found = Select-String -Path (Join-Path $PSScriptRoot '..\server.py') -Pattern '^VERSION = "([\d.]+)"'
+if (-not $found) { throw 'VERSION was not found in server.py.' }
+$Version = $found.Matches[0].Groups[1].Value
 
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 if (-not (Test-Path $vswhere)) { throw 'Microsoft C++ Build Tools are not installed.' }

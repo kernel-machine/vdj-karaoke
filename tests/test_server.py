@@ -171,6 +171,30 @@ class ServerTest(ServerBase):
         self.assertNotIn("Waterloo", inside)
         self.assertIn("Città vuota", self.call("GET", "/api/vdj/search?q=citta%20MINA")[1].decode())
 
+    def test_tracks_do_not_change_after_a_conversion(self):
+        before = self.call("GET", "/api/vdj/folder/all")[1]       # VirtualDJ may keep these fields for good
+        self.assertEqual(self.call("GET", "/api/vdj/folder/ready")[1], b"")
+        self.call("GET", "/api/vdj/stream/" + self.id("Waterloo"))
+        self.assertIn(b"Waterloo", self.call("GET", "/api/vdj/folder/ready")[1])
+        self.assertEqual(self.call("GET", "/api/vdj/folder/all")[1], before)
+
+    def test_new_songs_are_read_before_they_are_listed(self):
+        real = conv.read_song
+
+        def slow(source):
+            time.sleep(0.3)
+            return real(source)
+
+        with mock.patch.object(conv, "read_song", slow):
+            (self.library / "Zucchero - Diamante.mid").write_bytes(midi(WORDS))
+            self.service.scan()
+            line = self.call("GET", "/api/vdj/search?q=diamante")[1].decode().split("\t")
+            self.assertEqual((line[3] != "0", line[4]), (True, "With lyrics"))
+            (self.library / "Zucchero - Baila.mid").write_bytes(midi(WORDS))
+            with mock.patch.object(self.service, "wait_for_details"):      # not read in time: claim nothing
+                self.service.scan()
+                self.assertEqual(self.call("GET", "/api/vdj/search?q=baila")[1].decode().split("\t")[3:5], ["0", ""])
+
     def test_deck_load_and_ranges(self):
         song_id = self.id("Waterloo")
         r, url = self.call("GET", "/api/vdj/stream/" + song_id)
@@ -219,6 +243,28 @@ class ServerTest(ServerBase):
         self.assertEqual(self.call("POST", "/api/cancel", **{"X-VDJ-Karaoke": "0"})[0].status, 403)
         self.assertEqual(self.call("GET", "/media/unknown/x.mp4")[0].status, 404)
         self.assertEqual(self.call("GET", "/../server.py")[0].status, 404)
+
+    def test_only_our_videos_are_deleted(self):
+        def box(kind, data):
+            return struct.pack(">I", len(data) + 8) + kind + data
+
+        root = Path(self.service.settings["videos"])
+        ours = box(b"ftyp", b"isom") + box(b"moov", b"tags " + conv.MARK.encode()) + box(b"mdat", b"x" * 50)
+        files = {"Italian/Mina - Città vuota.mp4": ours, "Old folder/gone.mp4": ours, "Playing.mp4": ours,
+                 "Holiday.mp4": box(b"ftyp", b"isom") + box(b"moov", b"tags") + box(b"mdat", conv.MARK.encode()),
+                 "Abba - Waterloo.mp4": b"not a video", "Italian/notes.txt": b"x"}
+        for name, data in files.items():
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_bytes(data)
+        self.assertEqual(json.loads(self.call("GET", "/api/videos")[1]), {"count": 3, "bytes": 3 * len(ours)})
+        self.assertEqual(self.call("POST", "/api/videos/clear", X_VDJ_Karaoke="0")[0].status, 403)
+        with mock.patch.object(self.service, "_current", "a song"):
+            self.assertEqual(self.call("POST", "/api/videos/clear")[0].status, 409)
+        with open(root / "Playing.mp4", "rb"):
+            result = json.loads(self.call("POST", "/api/videos/clear")[1])
+        self.assertEqual(result, {"deleted": 2, "bytes": 2 * len(ours), "kept": 1})
+        left = sorted(p.relative_to(root).as_posix() for p in root.rglob("*"))
+        self.assertEqual(left, ["Abba - Waterloo.mp4", "Holiday.mp4", "Italian", "Italian/notes.txt", "Playing.mp4"])
 
     def test_missing_paths_are_reported(self):
         def state():

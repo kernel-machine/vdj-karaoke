@@ -31,7 +31,7 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 import convert as conv
 import get_tools
 
-VERSION = "0.1.0"
+VERSION = "1.0.0"
 HOST, PORT = "127.0.0.1", 8766
 PANEL = f"http://{HOST}:{PORT}/"
 START_WAIT = 20               # seconds allowed to start or stop the service
@@ -62,6 +62,7 @@ class Song:
     search: str
     duration: float = 0.0
     lyrics: bool = True
+    known: bool = False                  # have the length and the lyrics been read?
     error: str = ""
 
 
@@ -81,6 +82,7 @@ class Service:
         self._downloads = {}              # what to say about each missing tool
         self._scan_lock = threading.Lock()
         self._browse_lock = threading.Lock()
+        self._ours = {}                   # video path: (time and size, made by this program), to read each file once
         self._dialog = None               # the process that shows the "Browse" window
         # Queue state, guarded by _changed.
         self._changed = threading.Condition()
@@ -221,7 +223,7 @@ class Service:
                                 _plain(f"{artist} {title} {folder}"))
                     known = self.songs.get(song.id)
                     if known:
-                        song.duration, song.lyrics, song.error = known.duration, known.lyrics, known.error
+                        song.duration, song.lyrics, song.error, song.known = known.duration, known.lyrics, known.error, known.known
                     songs[song.id] = song
             self.songs = songs
             self.scanned_at = time.monotonic()
@@ -247,10 +249,16 @@ class Service:
             except Exception as e:
                 entry = cache[song.id] = {"stamp": [0, 0], "duration": 0, "lyrics": False, "error": f"Unreadable file: {e}"}
                 changed = True
-            song.duration, song.lyrics, song.error = entry["duration"], entry["lyrics"], entry["error"]
+            song.duration, song.lyrics, song.error, song.known = entry["duration"], entry["lyrics"], entry["error"], True
         if changed:
             self._save("index.json", cache)
         self.revision += 1
+
+    def wait_for_details(self, songs, seconds=6):
+        """VirtualDJ may keep what it is told first, so give new songs a moment. The plugin waits 10 seconds."""
+        deadline = time.monotonic() + seconds
+        while not self._stopping and time.monotonic() < deadline and not all(s.known for s in songs):
+            time.sleep(0.05)
 
     def find(self, query="", folder="all"):
         words = _plain(query).split()
@@ -264,6 +272,52 @@ class Service:
     def folders(self):
         names = sorted({s.folder for s in list(self.songs.values()) if s.folder}, key=_plain)
         return [("all", "All songs"), ("ready", "Ready to play")] + [(_short_hash(n), n) for n in names]
+
+    # ---------------------------------------------------------------- converted videos
+
+    def videos(self):
+        """(path, size) of the videos made by this program, also those of songs no longer in the library."""
+        root, found, seen = self.settings["videos"], [], {}
+        if root and Path(root).is_absolute():
+            for folder, _, names in os.walk(root):
+                for name in names:
+                    if not name.lower().endswith(".mp4") or name.endswith(".partial.mp4"):
+                        continue
+                    f = Path(folder) / name
+                    try:
+                        stat = f.stat()
+                    except OSError:
+                        continue
+                    stamp, known = (stat.st_mtime_ns, stat.st_size), self._ours.get(f)
+                    seen[f] = known if known and known[0] == stamp else (stamp, conv.is_ours(f))
+                    if seen[f][1]:
+                        found.append((f, stat.st_size))
+        self._ours = seen
+        return found
+
+    def clear_videos(self):
+        """Delete the videos made by this program and nothing else."""
+        with self._changed:
+            if self._current or self._queue:
+                raise RuntimeError("Songs are being converted. Stop them first.")
+        root, deleted, freed, kept = Path(self.settings["videos"]), 0, 0, 0
+        for f, size in self.videos():
+            try:
+                f.unlink()
+            except OSError:                      # for example, it is playing on a deck
+                kept += 1
+                continue
+            deleted, freed = deleted + 1, freed + size
+            for folder in f.parents:             # remove the folders that are now empty
+                if folder == root:
+                    break
+                try:
+                    folder.rmdir()
+                except OSError:
+                    break
+        self.revision += 1
+        log.info("deleted %d videos (%.0f MB)%s", deleted, freed / 1e6, f", {kept} in use were kept" if kept else "")
+        return {"deleted": deleted, "bytes": freed, "kept": kept}
 
     # ---------------------------------------------------------------- queue
 
@@ -426,10 +480,11 @@ def make_handler(service, shutdown=lambda: None):
         return "\n".join("\t".join(re.sub(r"[\t\r\n]+", " ", str(c)) for c in row) for row in rows)
 
     def comment(s):
-        status = "Ready" if conv.is_ready(s.source, s.output) else "Not converted"
-        return s.error or (status if s.lyrics else f"{status}, no lyrics")
+        # VirtualDJ may keep the first comment it gets, so leave out whether the song is converted: that changes.
+        return s.error or ("" if not s.known else "With lyrics" if s.lyrics else "No lyrics")
 
     def tracks(songs):
+        service.wait_for_details(songs)
         # id, title, artist, seconds, comment, is video, is karaoke
         return tsv((s.id, s.title, s.artist, round(s.duration), comment(s), 1, 1) for s in songs)
 
@@ -540,6 +595,9 @@ def make_handler(service, shutdown=lambda: None):
                 case ["api", "songs"]:
                     found = service.find(query.get("q", ""), query.get("folder", "all"))
                     self._json({"total": len(found), "songs": [service.describe(s) for s in found[:50]]})
+                case ["api", "videos"]:
+                    sizes = [size for _, size in service.videos()]
+                    self._json({"count": len(sizes), "bytes": sum(sizes)})
                 # Plain text for the plugin, one item per line, fields separated by tabs.
                 case ["api", "vdj", "folders"]:
                     if time.monotonic() - service.scanned_at > RESCAN_AFTER:
@@ -586,6 +644,12 @@ def make_handler(service, shutdown=lambda: None):
                 case ["api", "browse", ("library" | "videos" | "soundfont") as kind]:
                     try:
                         self._json({"path": service.browse(kind, str(body.get("current", "")))})
+                    except RuntimeError as e:
+                        raise HttpError(409, str(e)) from None
+                    return
+                case ["api", "videos", "clear"]:
+                    try:
+                        self._json(service.clear_videos())
                     except RuntimeError as e:
                         raise HttpError(409, str(e)) from None
                     return

@@ -9,6 +9,7 @@ videos. It is meant for public release.
 - It must run on other people's PCs: no assumptions about hardware, paths or a bundled SoundFont.
 - Live use comes first: keep CPU use low while VirtualDJ plays, and let a deck request go ahead of batch work.
 - Python standard library only. Python costs 0.2% of the conversion CPU time; the rest is ffmpeg and FluidSynth.
+- `README.md` is for users; technical details go in `DEVELOPMENT.md`.
 - Never commit songs, videos, SoundFonts or `tools/`.
 
 ## State on 2026-12-20
@@ -26,15 +27,21 @@ videos. It is meant for public release.
 3. Check in VirtualDJ: browsing, search, context menus, loading a ready and an unconverted song, seeking, video output,
    and the effect of `isKaraoke` (the last field sent by `tracks()` in `server.py`; no rebuild needed to change it).
 4. Play two video decks with stems while converting, with NVENC and with the CPU, and listen for dropouts.
-5. Before release: a package that includes Python (with tkinter, for `browse.py`), a project licence, the terms of the
-   VirtualDJ SDK headers in `plugin/sdk`, ffmpeg (GPL) and FluidSynth (LGPL) distribution, and AMD's AMF encoder.
+5. Before release: ask Atomix whether the SDK headers in `plugin/sdk` may be redistributed (their public pages and EULA
+   do not say), and try AMD's AMF encoder.
 
 ## Findings worth keeping
 
 - Online Source plugins need a VirtualDJ Pro licence (VDJPedia, Plugins_SDKv8_Example7). Without it, build 9746 did not
   load the installed DLL and "VDJ Karaoke" did not appear.
+- Licence: GPLv3 only, with a section 7 permission for VirtualDJ and its SDK, which are not free software. The package
+  carries the source of the plugin but not the SDK headers.
+- `package.py` builds the zip for users with the embeddable Python: no tkinter, and only `python313._pth` sets the
+  module path. Python checks HTTPS against the root certificates already in Windows, so test the downloads on a new PC.
 - `start.bat` runs the service without a window; its start-up errors go to `data/start.log`. The service copies the
   plugin into VirtualDJ on every start if it is missing or different.
+- The user saw "Not converted" stay in VirtualDJ after a conversion. The SDK cannot update a listed track, so the comment
+  now holds only fixed facts.
 - The plugin needs the Microsoft C++ ABI: MinGW lays out the SDK's virtual destructor differently.
 - `get_tools.py` pins the SHA-256 of ffmpeg, FluidSynth and the basic SoundFont, MuseScore General (MIT).
   GeneralUser GS was left out: its author asks not to link to the file directly. They are downloaded from their publishers, not

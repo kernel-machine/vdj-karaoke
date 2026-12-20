@@ -120,6 +120,10 @@
         <div class="row"><span id="saved" class="note" role="status"></span><button class="main">Save settings</button></div>
       </form>
     </section>
+    <section class="box">
+      <div class="row"><h2>Converted videos</h2><button id="clear" class="small" disabled>Delete all…</button></div>
+      <div id="videos-used" class="note" role="status">Checking…</div>
+    </section>
     <section class="box"><h2>Log</h2><pre id="log"></pre></section>
   </aside>
 </main>
@@ -127,7 +131,7 @@
 const $ = id => document.getElementById(id);
 const form = $('settings');
 const STATES = {new: 'Not converted', queued: 'Waiting', converting: 'Converting', ready: 'Ready', failed: 'Failed'};
-let state = null, shownProblems = '', revision = -1, dirty = false, stopped = false;
+let state = null, shownProblems = '', revision = -1, videosRevision = -1, videos = {count: 0, bytes: 0}, dirty = false, stopped = false;
 
 function el(tag, text, cls) {
   const e = document.createElement(tag);
@@ -221,6 +225,16 @@ function note(text, isError) {
   $('saved').className = isError ? 'error' : 'note';
 }
 
+const size = bytes => bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.ceil(bytes / 1e6)} MB`;
+const plural = n => `${n} video${n === 1 ? '' : 's'}`;
+
+// Counting reads the whole video folder, so it waits until no song is being converted.
+async function countVideos() {
+  videosRevision = state.revision;
+  videos = await (await fetch('/api/videos')).json();
+  $('videos-used').textContent = videos.count ? `${plural(videos.count)}, ${size(videos.bytes)}` : 'No videos yet.';
+}
+
 async function refresh() {
   if (stopped) return;
   try {
@@ -251,6 +265,9 @@ async function refresh() {
   if (!dirty) fillSettings();
   markPaths();
   $('basic').hidden = !state.basicSoundfont;
+  const busy = Boolean(c || state.queued);
+  if (!busy && state.revision !== videosRevision) run(countVideos());
+  $('clear').disabled = busy || !videos.count;
   if (state.revision !== revision) {
     revision = state.revision;
     await loadSongs();
@@ -263,6 +280,11 @@ $('rescan').onclick = () => run(post('/api/rescan'));
 $('prepare').onclick = () => {
   if (found > 50 && !confirm(`Convert ${found} songs? It can take hours and a lot of disk space. Songs that are ready are skipped.`)) return;
   run(post('/api/prepare', {q: searched()}));
+};
+$('clear').onclick = () => {
+  if (!confirm(`Delete ${plural(videos.count)} (${size(videos.bytes)}) for good?\n\nYour MIDI/KAR files and any other video are not touched. These songs will have to be converted again.`)) return;
+  $('clear').disabled = true;
+  run(post('/api/videos/clear').then(r => { if (r.kept) alert(`${plural(r.kept)} in use could not be deleted.`); }));
 };
 $('cancel').onclick = () => run(post('/api/cancel'));
 $('stop').onclick = () => run(post('/api/shutdown').then(() => { stopped = true; $('status').textContent = 'Service stopped. Start it again with start.bat.'; }));

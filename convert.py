@@ -43,6 +43,7 @@ ENCODERS = {
 }
 PIXEL_FORMATS = {"quicksync": "nv12"}            # yuv420p for the others
 MAX_HARDWARE_JOBS = 4                            # graphics drivers limit how many videos are encoded at once
+MARK = "Made by VDJ Karaoke"                      # written in every video: only these may ever be deleted
 CREDITS = re.compile(r"all\s*rights\s*reserved|^\s*(\(c\)|©|copyright)", re.I)
 
 
@@ -508,6 +509,22 @@ def is_ready(source, output):
         return False
 
 
+def is_ours(video):
+    """Was this MP4 made by this program? The mark is in its 'moov' box, which holds the tags."""
+    try:
+        with open(video, "rb") as f:
+            while len(head := f.read(8)) == 8:
+                size, kind = struct.unpack(">I4s", head)
+                if kind == b"moov":
+                    return MARK.encode() in f.read(size - 8)
+                if size < 8:                     # 64-bit or open-ended box: we never write one before 'moov'
+                    return False
+                f.seek(size - 8, 1)
+    except (OSError, ValueError):
+        pass
+    return False
+
+
 def convert(source, output, sf2, cpus, encoder="cpu", job=None):
     job = job or Job()
     song = read_song(source)
@@ -526,7 +543,7 @@ def convert(source, output, sf2, cpus, encoder="cpu", job=None):
         (job.folder / "l.txt").write_text("".join(f"file v{i}.mp4\n" for i in range(parts)))
         try:
             job.run(["ffmpeg", "-v", "error", "-y", "-f", "concat", "-i", "l.txt", "-i", "a.m4a", "-map", "0:v", "-map", "1:a",
-                     "-c", "copy", "-metadata", f"title={title}", "-metadata", f"artist={artist}",
+                     "-c", "copy", "-metadata", f"title={title}", "-metadata", f"artist={artist}", "-metadata", f"comment={MARK}",
                      "-movflags", "+faststart", partial])
             os.replace(partial, output)                  # the video only appears once it is complete
         finally:
