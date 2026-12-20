@@ -37,6 +37,8 @@ Name the files `Artist - Title.mid` to get the right artist and title in the lis
 ## Use it in VirtualDJ
 
 - **All songs** lists your library, **Ready to play** lists the songs already converted, and your own folders follow.
+- To search, select **VDJ Karaoke** itself under **Online Music**, then type in the search bar. It finds titles, artists
+  and folder names in the whole library. The search does not work while one of the folders inside it is selected.
 - Load a song on a deck. If it is not converted yet, it is converted now, usually in less than half a minute.
   VirtualDJ shows "Downloading" with a percentage, which is an estimate of how far the conversion is.
 - Right-click a song to convert it now, rebuild its video or stop the conversion. Right-click a folder to convert all of it.
@@ -78,6 +80,7 @@ Open `stop.bat`, close VirtualDJ and extract the new version over the old one. Y
 | "VDJ Karaoke" is not in VirtualDJ | Check that you have VirtualDJ Pro, open `start.bat`, then restart VirtualDJ |
 | VirtualDJ shows "Not running: open start.bat" | The service is stopped. Open `start.bat` |
 | The control panel says "Not ready yet" | The top of the page says what is missing, such as a folder that is not set |
+| The search bar finds nothing | Select **VDJ Karaoke** itself, not one of its folders, and search again |
 | A download fails | Check the internet connection, then open `stop.bat` and `start.bat` |
 | A song fails to convert | Search for it in the control panel to read the reason. Often the file is damaged or is not a real MIDI file |
 | The melody over the singer is too loud | Set **Guide melody** to Low or Off and rebuild the video |

@@ -40,6 +40,8 @@ videos. It is meant for public release.
   module path. Python checks HTTPS against the root certificates already in Windows, so test the downloads on a new PC.
 - `start.bat` runs the service without a window; its start-up errors go to `data/start.log`. The service copies the
   plugin into VirtualDJ on every start if it is missing or different.
+- VirtualDJ's search bar works with "VDJ Karaoke" itself selected, not with one of its subfolders (tried by the user on Pro).
+  `OnSearch` receives only the text, not the folder.
 - The user saw "Not converted" stay in VirtualDJ after a conversion. The SDK cannot update a listed track, so the comment
   now holds only fixed facts.
 - Guide melody: found by comparing each channel with the syllables while someone sings (444 of 500 songs sampled from the
