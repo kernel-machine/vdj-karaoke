@@ -15,7 +15,7 @@ import server
 
 PYTHON_URL = "https://www.python.org/ftp/python/3.13.14/python-3.13.14-embed-amd64.zip"
 PYTHON_SHA256 = "90b4e5b9898b72d744650524bff92377c367f44bd5fbd09e3148656c080ad907"
-FILES = ["start.bat", "stop.bat", "server.py", "convert.py", "browse.py", "get_tools.py", "web/index.html", "plugin/build/VDJ Karaoke.dll", "README.md", "DEVELOPMENT.md", "LICENSE", "THIRD-PARTY.md",
+FILES = ["start.bat", "stop.bat", "server.py", "convert.py", "browse.py", "get_tools.py", "live.py", "web/index.html", "plugin/build/VDJ Karaoke.dll", "README.md", "DEVELOPMENT.md", "LICENSE", "THIRD-PARTY.md",
          "plugin/VdjKaraoke.cpp", "plugin/build.ps1", "setup.ps1", "package.py"]      # the GPL asks for the source of the DLL too
 README = """VDJ Karaoke {version}
 Plays your MIDI/KAR files as karaoke videos in VirtualDJ. Needs 64-bit Windows 10 or 11.

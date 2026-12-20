@@ -55,6 +55,7 @@ changing it, build the plugin again first.
 | `convert.py` | Reads lyrics and timing, synthesizes the audio and renders the video |
 | `server.py` | Local service: song index, queue, settings, video streaming |
 | `web/index.html` | Control panel |
+| `live.py` | Sends a video to a deck while it is being converted, so that VirtualDJ shows a percentage |
 | `get_tools.py` | Downloads ffmpeg, FluidSynth and a basic SoundFont when they are missing |
 | `package.py` | Builds the zip for users, with Python included, in `dist/` |
 | `browse.py` | Opens the Windows dialog behind the "Browse" buttons |
@@ -66,7 +67,8 @@ plugin uses these plain-text routes (tab-separated fields, one item per line):
 
 - `/api/vdj/folders`: id, name
 - `/api/vdj/folder/ID` and `/api/vdj/search?q=TEXT`: id, title, artist, seconds, comment, video (1/0), karaoke (1/0)
-- `/api/vdj/stream/ID`: converts the song if needed, then returns the address of the video
+- `/api/vdj/stream/ID`: converts the song if needed and returns the address of the video: `/media/ID/NAME` when it is
+  ready, `/live/ID/NAME` while it is being converted
 
 VirtualDJ gives the plugin no way to update a song it has already listed, so the comment must not contain anything that
 changes, such as whether the song is converted.

@@ -37,7 +37,8 @@ Name the files `Artist - Title.mid` to get the right artist and title in the lis
 ## Use it in VirtualDJ
 
 - **All songs** lists your library, **Ready to play** lists the songs already converted, and your own folders follow.
-- Load a song on a deck. If it is not converted yet, VirtualDJ waits for the conversion, usually less than half a minute.
+- Load a song on a deck. If it is not converted yet, it is converted now, usually in less than half a minute.
+  VirtualDJ shows "Downloading" with a percentage, which is an estimate of how far the conversion is.
 - Right-click a song to convert it now, rebuild its video or stop the conversion. Right-click a folder to convert all of it.
 - The comment says whether the song has lyrics. To see which songs are converted, open **Ready to play**.
 

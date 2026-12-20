@@ -45,6 +45,9 @@ videos. It is meant for public release.
 - Guide melody: found by comparing each channel with the syllables while someone sings (444 of 500 songs sampled from the
   author's 10,273; nearly always channel 4). When in doubt the song stays as it is. "Low" synthesizes it apart and puts it
   15 LU under the music: in four files it was from 11 LU under to 7 LU over. It adds 1-2.5 s to a conversion.
+- VirtualDJ Pro (2026-12) loads a video with one plain GET, without ranges, and shows "Downloading N%" from the bytes
+  received against Content-Length. `live.py` uses that to show the conversion; a connection closed early is the only way
+  to report a failure there, so a song that failed before is answered the old way, with the reason.
 - The plugin needs the Microsoft C++ ABI: MinGW lays out the SDK's virtual destructor differently.
 - `get_tools.py` pins the SHA-256 of ffmpeg, FluidSynth and the basic SoundFont, MuseScore General (MIT).
   GeneralUser GS was left out: its author asks not to link to the file directly. They are downloaded from their publishers, not

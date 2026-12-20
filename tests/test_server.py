@@ -242,6 +242,54 @@ class ServerTest(ServerBase):
         self.call("GET", "/api/vdj/stream/" + song_id)
         self.assertEqual(self.order, ["Abba - Waterloo"])       # converted only once
 
+    def test_a_deck_sees_the_progress(self):
+        def box(kind, data):
+            return struct.pack(">I", len(data) + 8) + kind + data
+
+        def video(position):
+            index = box(b"stco", struct.pack(">III", 0, 1, position))
+            return box(b"moov", box(b"trak", box(b"mdia", box(b"minf", box(b"stbl", index))))) + box(b"mdat", b"music and words")
+
+        plain = box(b"ftyp", b"isomxxxxisom") + video(0)
+        plain = plain.replace(video(0), video(plain.index(b"music")))
+        go, failing = threading.Event(), threading.Event()
+
+        def slow_convert(source, output, *args):
+            go.wait(10)
+            if failing.is_set():
+                raise RuntimeError("boom")
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_bytes(plain)
+
+        self.service.wait_for_details(self.service.find())
+        with mock.patch.object(conv, "convert", slow_convert):
+            r, url = self.call("GET", "/api/vdj/stream/" + self.id("Waterloo"))
+            path = "/" + url.decode().split("/", 3)[3]
+            self.assertEqual((r.status, path.split("/")[1]), (200, "live"))
+            c = http.client.HTTPConnection("127.0.0.1", self.http.server_address[1], timeout=20)
+            self.addCleanup(c.close)
+            c.request("GET", path)
+            r = c.getresponse()
+            data = r.read(2000)                                     # arrives before the video exists
+            self.assertFalse(go.is_set())
+            go.set()
+            data += r.read()
+            self.assertEqual(len(data), int(r.headers["Content-Length"]))
+            kinds = [kind for kind, _, _ in server.live._boxes(data, 0, len(data))]
+            self.assertEqual(kinds, [b"ftyp", b"free", b"moov", b"mdat", b"free"])
+            at = data.index(b"stco") + 12
+            self.assertEqual(data[struct.unpack(">I", data[at:at + 4])[0]:][:15], b"music and words")
+            self.assertIn("/media/", self.call("GET", "/api/vdj/stream/" + self.id("Waterloo"))[1].decode())
+
+            go.clear()
+            failing.set()
+            path = "/" + self.call("GET", "/api/vdj/stream/" + self.id("Innuendo"))[1].decode().split("/", 3)[3]
+            threading.Timer(0.5, go.set).start()
+            with self.assertRaises(http.client.IncompleteRead):
+                self.call("GET", path)
+            r, reason = self.call("GET", "/api/vdj/stream/" + self.id("Innuendo"))      # the second time it says why
+            self.assertEqual((r.status, reason), (502, b"boom"))
+
     def test_deck_goes_ahead_of_the_batch(self):
         self.slow.add("Abba - Waterloo")
         self.call("POST", "/api/prepare")                        # Abba starts, the others wait

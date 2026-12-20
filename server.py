@@ -30,6 +30,7 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import convert as conv
 import get_tools
+import live
 
 VERSION = "1.0.0"
 HOST, PORT = "127.0.0.1", 8766
@@ -92,6 +93,7 @@ class Service:
         self._current = None
         self._job = None
         self._started = 0.0
+        self._pace = 0.07                 # seconds of conversion for each second of music, from the last one
         self.failed = {}
         self._stopping = False
         self._threads = []
@@ -357,6 +359,21 @@ class Service:
         with self._changed:
             return self._changed.wait_for(lambda: self._current != song_id and song_id not in self._queue, timeout)
 
+    def progress(self, song_id):
+        """Estimated progress of a conversion, 0 to 1, or None when the video is ready. Raise RuntimeError if it will not be."""
+        song = self.songs[song_id]
+        with self._changed:
+            if self._stopping:
+                raise RuntimeError("The service is stopping.")
+            if self._current == song_id:
+                x = (time.monotonic() - self._started) / max(1, self._pace * song.duration)
+                return 0.95 * x if x < 1 else 1 - 0.05 / x    # slows down near the end instead of stopping
+            if song_id in self._queue:
+                return 0.0
+            if conv.is_ready(song.source, song.output):
+                return None
+            raise RuntimeError(self.failed.get(song_id, "The conversion was stopped."))
+
     def cancel(self, song_id=None):
         with self._changed:
             doomed = [song_id] if song_id else list(self._queue) + [self._current]
@@ -392,7 +409,10 @@ class Service:
                 cpus = conv.limit_cpus(settings["cpus"])
                 encoder = conv.choose_encoder(settings["encoder"], self._encoder_works)
                 conv.convert(song.source, song.output, self.soundfont(), len(cpus), encoder, self._job, settings["guide"])
-                log.info("converted %s in %.0f s (%s)", song.source.stem, time.monotonic() - self._started, encoder)
+                seconds = time.monotonic() - self._started
+                if song.duration:
+                    self._pace = seconds / song.duration
+                log.info("converted %s in %.0f s (%s)", song.source.stem, seconds, encoder)
             except conv.Cancelled:
                 log.info("stopped %s", song.source.stem)
             except Exception as e:
@@ -492,8 +512,8 @@ def make_handler(service, shutdown=lambda: None):
         # id, title, artist, seconds, comment, is video, is karaoke
         return tsv((s.id, s.title, s.artist, round(s.duration), comment(s), 1, 1) for s in songs)
 
-    def media_url(s):
-        return f"http://{HOST}:{PORT}/media/{s.id}/{quote(s.output.name)}"
+    def media_url(s, kind="media"):
+        return f"http://{HOST}:{PORT}/{kind}/{s.id}/{quote(s.output.name)}"
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -524,6 +544,25 @@ def make_handler(service, shutdown=lambda: None):
 
         def _json(self, value):
             self._send(json.dumps(value, ensure_ascii=False), "application/json; charset=utf-8")
+
+        def _live(self, s):
+            """A video that is still being converted. VirtualDJ shows the share that has arrived."""
+            try:
+                service.progress(s.id)
+            except RuntimeError as e:
+                raise HttpError(502, str(e)) from None
+            self.send_response(200)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Content-Length", str(live.sizes(s.duration)[1]))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            if self.command == "HEAD":
+                return
+            try:
+                live.send(self.wfile.write, s.duration, lambda: service.progress(s.id), s.output)
+            except (RuntimeError, ValueError) as e:
+                log.warning("%s was not delivered to the deck: %s", s.source.stem, e)
+                self.close_connection = True          # the file is incomplete, so the player reports an error
 
         def _media(self, s):
             try:
@@ -613,12 +652,18 @@ def make_handler(service, shutdown=lambda: None):
                     self._send(tracks(service.find(query.get("q", ""))[:200]))
                 case ["api", "vdj", "stream", song_id]:
                     s = song(song_id)
+                    # After a failure, or without the length, wait for the result: then VirtualDJ can show the reason.
+                    in_sight = s.known and s.duration and s.id not in service.failed and not service.problems()
                     service.request(s.id, urgent=True)
-                    if not service.wait(s.id, DECK_WAIT):
+                    if not service.wait(s.id, 1 if in_sight else DECK_WAIT):
+                        if in_sight:
+                            return self._send(media_url(s, "live"))
                         raise HttpError(409, "Still converting. Load the song again in a moment.")
                     if not conv.is_ready(s.source, s.output):
                         raise HttpError(502, service.failed.get(s.id, "The conversion was stopped."))
                     self._send(media_url(s))
+                case ["live", song_id, _]:
+                    self._live(song(song_id))
                 case ["media", song_id, _]:
                     self._media(song(song_id))
                 case _:
