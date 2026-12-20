@@ -5,6 +5,8 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -13,7 +15,50 @@ jobs:
       - run: .\plugin\build.ps1
         shell: pwsh
       - run: python -m unittest discover tests
+      - run: python package.py
+      - id: version
+        run: python -c "import server; print('version=' + server.VERSION)" >> "$GITHUB_OUTPUT"
+        shell: bash
       - uses: actions/upload-artifact@v4
         with:
-          name: vdj-karaoke-plugin
-          path: plugin/build/VDJ Karaoke.dll
+          name: package
+          path: dist/*.zip
+          if-no-files-found: error
+
+  # A new VERSION in server.py on main becomes a draft release. Publishing it stays a manual step.
+  release:
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: release
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: package
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          tag="v$VERSION"
+          zip="VDJ-Karaoke-$VERSION.zip"
+          test -f "$zip"
+          draft=$(gh api --paginate "repos/$GH_REPO/releases" --jq ".[] | select(.tag_name == \"$tag\") | .draft")
+          case "$draft" in
+            false)
+              echo "$tag is already released: nothing to do." ;;
+            true)
+              # Not published yet: give it the newest build and keep the notes.
+              gh release upload "$tag" "$zip" --clobber
+              gh release edit "$tag" --draft --target "$GITHUB_SHA"
+              echo "Updated the draft of $tag." ;;
+            "")
+              gh release create "$tag" "$zip" --draft --target "$GITHUB_SHA" --title "VDJ Karaoke $VERSION" --generate-notes \
+                --notes "For 64-bit Windows 10 or 11. Extract the whole zip and open \`start.bat\`. See the README for the details."
+              echo "Created the draft of $tag." ;;
+            *)
+              echo "More than one release has the tag $tag: delete the extra drafts."; exit 1 ;;
+          esac

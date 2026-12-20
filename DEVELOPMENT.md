@@ -41,6 +41,13 @@ python package.py
 This writes `dist/VDJ-Karaoke-VERSION.zip`, with Python included. The version is `VERSION` in `server.py`; after
 changing it, build the plugin again first.
 
+## Release
+
+1. Change `VERSION` in `server.py` and push to `main`.
+2. GitHub Actions builds the plugin, runs the tests and creates a draft release with the zip. If that version is already
+   released, it does nothing. While the release is still a draft, each push to `main` replaces its zip and keeps its notes.
+3. Check the draft on the Releases page, edit the notes and publish it.
+
 ## How it works
 
 | File | Role |
