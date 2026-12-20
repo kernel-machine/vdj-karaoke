@@ -5,6 +5,7 @@ Usage:  python convert.py "C:\\Karaoke"           (a folder or single files)
 
 Needs ffmpeg and FluidSynth, in tools/ or on PATH, and a .sf2 SoundFont in this folder.
 """
+import math
 import argparse
 import bisect
 import ctypes
@@ -43,6 +44,8 @@ ENCODERS = {
 }
 PIXEL_FORMATS = {"quicksync": "nv12"}            # yuv420p for the others
 MAX_HARDWARE_JOBS = 4                            # graphics drivers limit how many videos are encoded at once
+GUIDE = ("normal", "low", "off")                  # the instrument that plays the singer's part
+GUIDE_LOW = -15                                   # its loudness against the rest of the music, in LU
 MARK = "Made by VDJ Karaoke"                      # written in every video: only these may ever be deleted
 CREDITS = re.compile(r"all\s*rights\s*reserved|^\s*(\(c\)|©|copyright)", re.I)
 
@@ -60,6 +63,8 @@ class Syllable:
 class Song:
     duration: float
     lines: list = field(default_factory=list)   # list of lists of Syllable
+    guide: set = field(default_factory=set)     # where the note velocities of the guide melody are in the file
+    others: set = field(default_factory=set)    # and those of all the other notes
 
 
 def _varlen(d, o):
@@ -73,7 +78,7 @@ def _varlen(d, o):
 
 
 def _read_events(d):
-    """Return (division, tempos, texts, notes, last_tick); all times are in ticks."""
+    """Return (division, tempos, texts, notes, starts, last_tick); all times are in ticks."""
     if d[:4] == b"RIFF":                         # .rmi: MIDI inside a RIFF container
         d = d[d.index(b"MThd"):]
     if d[:4] != b"MThd":
@@ -81,7 +86,7 @@ def _read_events(d):
     header_size = struct.unpack(">I", d[4:8])[0]
     division = struct.unpack(">H", d[12:14])[0]
     o = 8 + header_size
-    tempos, texts, notes, last_tick = [], [], [], 0
+    tempos, texts, notes, starts, last_tick = [], [], [], [], 0
     while o + 8 <= len(d):
         kind, size = struct.unpack(">4sI", d[o:o + 8])
         o += 8
@@ -121,12 +126,13 @@ def _read_events(d):
                             notes.append((channel, held.pop(key), t))
                         if command == 9 and d[o + 1]:
                             held[key] = t
+                            starts.append((channel, t, o + 1))
                     o += 1 if command in (12, 13) else 2
         except IndexError:
             pass                                 # truncated track: keep what was read
         last_tick = max(last_tick, t)
         o = end
-    return division, sorted(tempos), texts, notes, last_tick
+    return division, sorted(tempos), texts, notes, starts, last_tick
 
 
 def _make_clock(division, tempos):
@@ -151,6 +157,50 @@ def _make_clock(division, tempos):
     return clock
 
 
+def _find_guide(starts, raw_lines, clock):
+    """Positions of the notes that double the singer. Empty unless it is clear which ones they are."""
+    syllables = sorted({clock(t) for r in raw_lines for t, _ in r})
+    if len(syllables) < 20:
+        return set()
+    sung = sorted((clock(r[0][0]) - 0.1, clock(r[-1][0]) + 1) for r in raw_lines)
+
+    def matching(times, others):
+        """Share of these times that have one of the others close by: files are often some 30 ms out."""
+        count = 0
+        for t in times:
+            i = bisect.bisect(others, t)
+            count += any(abs(x - t) < 0.12 for x in others[max(0, i - 1):i + 1])
+        return count / len(times)
+
+    channels = {}
+    for channel, tick, position in starts:
+        t = clock(tick)
+        i = bisect.bisect(sung, (t, math.inf))
+        if channel != 9 and any(a <= t <= b for a, b in sung[max(0, i - 3):i]):      # 9 is the drums; a solo is not sung
+            channels.setdefault(channel, []).append((t, position))
+    scores = []
+    for channel, notes in channels.items():
+        times = sorted({t for t, _ in notes})
+        if len(notes) <= 1.35 * len(times):                          # a voice, not chords
+            scores.append((min(matching(syllables, times), matching(times, syllables)), channel))
+    scores.sort(reverse=True)
+    found = {channel for score, channel in scores if score >= 0.85}  # second voices too
+    if scores and not found:
+        (best, channel), second = scores[0], scores[1][0] if len(scores) > 1 else 0
+        # By convention many karaoke files have the melody on channel 4, which is 3 here.
+        if best >= (0.5 if channel == 3 else 0.7) and best - second >= 0.15:
+            found = {channel}
+    return {position for channel in found for _, position in channels[channel]}
+
+
+def silence(data, positions):
+    """The MIDI file without these notes: a note with velocity 0 does not sound."""
+    data = bytearray(data[data.index(b"MThd"):])
+    for position in positions:
+        data[position] = 0
+    return bytes(data)
+
+
 def _decode(b):
     try:
         return b.decode("utf-8")
@@ -159,7 +209,7 @@ def _decode(b):
 
 
 def read_song(path):
-    division, tempos, texts, notes, last_tick = _read_events(Path(path).read_bytes())
+    division, tempos, texts, notes, starts, last_tick = _read_events(Path(path).read_bytes())
     clock = _make_clock(division, tempos)
     # Words are stored as "lyric" (5) or "text" events (1, typical of .kar): use the richer set.
     by_type = {k: [(t, _decode(b)) for t, m, b in texts if m == k and not b.startswith(b"@")] for k in (1, 5)}
@@ -193,7 +243,8 @@ def read_song(path):
     if len(onsets & melody.keys()) < 0.6 * len(onsets):
         melody = {}
 
-    song = Song(clock(last_tick) + TAIL)
+    guide = _find_guide(starts, raw_lines, clock)
+    song = Song(clock(last_tick) + TAIL, guide=guide, others={position for _, _, position in starts} - guide)
     for r in raw_lines:
         line = []
         for i, (t, text) in enumerate(r):
@@ -420,18 +471,32 @@ def find_soundfont():
     return next((f for folder in (BASE, BASIC_SOUNDFONT) for f in sorted(folder.glob("*.sf[23]"))), None)
 
 
-def _render_audio(job, sf2, duration, cpus):
-    job.run(["fluidsynth", "-ni", "-o", "synth.dynamic-sample-loading=1", "-o", "synth.lock-memory=0",
-             "-o", f"synth.cpu-cores={min(4, cpus)}", "-g", "0.4", "-r", "48000", "-O", "float", "-T", "wav", "-F", "a.wav", sf2, "a.mid"])
-    if not (job.folder / "a.wav").exists():
+def _synthesize(job, name, sf2, cpus):
+    """Play NAME.mid into NAME.wav and return its loudness."""
+    job.run(["fluidsynth", "-ni", "-o", "synth.dynamic-sample-loading=1", "-o", "synth.lock-memory=0", "-o", f"synth.cpu-cores={min(4, cpus)}",
+             "-g", "0.4", "-r", "48000", "-O", "float", "-T", "wav", "-F", f"{name}.wav", sf2, f"{name}.mid"])
+    if not (job.folder / f"{name}.wav").exists():
         raise RuntimeError("FluidSynth produced no audio")
-    log = job.run(["ffmpeg", "-hide_banner", "-nostats", "-i", "a.wav", "-af", "ebur128=framelog=quiet", "-f", "null", "-"])
+    log = job.run(["ffmpeg", "-hide_banner", "-nostats", "-i", f"{name}.wav", "-af", "ebur128=framelog=quiet", "-f", "null", "-"])
     levels = re.findall(r"I:\s+(-?[\d.]+) LUFS", log)
-    if not levels or float(levels[-1]) <= -60:
+    return float(levels[-1]) if levels else -70
+
+
+def _render_audio(job, source, song, sf2, cpus, guide):
+    data = source.read_bytes()
+    (job.folder / "a.mid").write_bytes(silence(data, () if guide == "normal" else song.guide))
+    level = _synthesize(job, "a", sf2, cpus)
+    if level <= -60:
         raise RuntimeError("the generated audio is silent")
-    gain = LOUDNESS - float(levels[-1])
-    job.run(["ffmpeg", "-v", "error", "-y", "-i", "a.wav", "-af",
-             f"volume={gain:.2f}dB,alimiter=limit=0.89:level=0,apad,atrim=0:{duration:.3f}",
+    inputs, mix = ["-i", "a.wav"], "[0:a]"
+    if guide == "low" and song.guide:
+        # On its own, because files differ by 20 dB in how loud it is. One that is already soft stays as it is.
+        (job.folder / "g.mid").write_bytes(silence(data, song.others))
+        gain = min(0, level + GUIDE_LOW - _synthesize(job, "g", sf2, cpus))
+        inputs += ["-i", "g.wav"]
+        mix = f"[1:a]volume={gain:.2f}dB[g];[0:a][g]amix=inputs=2:normalize=0,"
+    job.run(["ffmpeg", "-v", "error", "-y", *inputs, "-filter_complex",
+             f"{mix}volume={LOUDNESS - level:.2f}dB,alimiter=limit=0.89:level=0,apad,atrim=0:{song.duration:.3f}",
              "-c:a", "aac", "-aac_coder", "fast", "-b:a", "256k", "a.m4a"])
 
 
@@ -525,7 +590,7 @@ def is_ours(video):
     return False
 
 
-def convert(source, output, sf2, cpus, encoder="cpu", job=None):
+def convert(source, output, sf2, cpus, encoder="cpu", job=None, guide="low"):
     job = job or Job()
     song = read_song(source)
     artist, title = split_name(source)
@@ -533,11 +598,10 @@ def convert(source, output, sf2, cpus, encoder="cpu", job=None):
     partial = output.with_name(output.stem + ".partial.mp4")
     with tempfile.TemporaryDirectory(prefix="karaoke-", ignore_cleanup_errors=True) as t:
         job.folder = Path(t)
-        shutil.copyfile(source, job.folder / "a.mid")    # plain name: no trouble with accents
         (job.folder / "t.ass").write_text(build_ass(song, artist, title), encoding="utf-8")
         _render_background(job)
         with ThreadPoolExecutor(1) as pool:
-            audio = pool.submit(_render_audio, job, sf2, song.duration, cpus)
+            audio = pool.submit(_render_audio, job, source, song, sf2, cpus, guide)
             parts = _render_video(job, song.duration, cpus, encoder)
             audio.result()
         (job.folder / "l.txt").write_text("".join(f"file v{i}.mp4\n" for i in range(parts)))
@@ -560,6 +624,7 @@ def main():
     p.add_argument("--sf2", type=Path, help="SoundFont to use (default: the first .sf2 in this folder)")
     p.add_argument("--force", action="store_true", help="rebuild videos that already exist")
     p.add_argument("--encoder", choices=["auto", *ENCODERS], default="auto", help="video encoder (default: auto, NVENC if available, else CPU)")
+    p.add_argument("--guide", choices=GUIDE, default="low", help="level of the melody that doubles the singer (default: low)")
     p.add_argument("--cpus", type=int, default=4, help="logical CPUs to use, least powerful first (default: 4)")
     p.add_argument("--fast", action="store_true", help="use every CPU; do not run this during a live set")
     args = p.parse_args()
@@ -587,7 +652,7 @@ def main():
             continue
         started = time.perf_counter()
         try:
-            song = convert(f.resolve(), output.resolve(), sf2.resolve(), len(cpus), encoder)
+            song = convert(f.resolve(), output.resolve(), sf2.resolve(), len(cpus), encoder, guide=args.guide)
             log.info("%5.1f s     %s  (%.0f s, %d lyric lines)", time.perf_counter() - started, f.name, song.duration, len(song.lines))
         except Exception as e:
             errors += 1

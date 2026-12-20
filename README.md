@@ -55,6 +55,7 @@ other file.
 | Song folder | Your MIDI/KAR files. Subfolders are included |
 | Video folder | Where the videos are saved |
 | SoundFont | The instruments used to play the songs |
+| Guide melody | Level of the instrument that plays the singer's part: **Normal**, **Low** (default) or **Off**. Only songs where it is clearly recognised change. Videos that are ready keep the old level until you rebuild them |
 | Video encoder | Leave it on Automatic. It uses the graphics card when it can, otherwise the CPU |
 | CPU limit | How much of the processor a conversion may use. Keep it low while you play |
 
@@ -78,6 +79,7 @@ Open `stop.bat`, close VirtualDJ and extract the new version over the old one. Y
 | A red box in the control panel | It says what is missing, such as a folder that is not set |
 | A download fails | Check the internet connection, then open `stop.bat` and `start.bat` |
 | A song fails to convert | Search for it in the control panel to read the reason. Often the file is damaged or is not a real MIDI file |
+| The melody over the singer is too loud | Set **Guide melody** to Low or Off and rebuild the video |
 | A video has the old sound | Rebuild it: right-click the song in VirtualDJ, or search for it in the control panel |
 
 The full messages are in `data/server.log` and `data/start.log`.

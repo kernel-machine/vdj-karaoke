@@ -70,7 +70,7 @@ class Service:
     def __init__(self, data):
         self.data = Path(data)
         self.data.mkdir(parents=True, exist_ok=True)
-        self.settings = {"library": "", "videos": str(conv.BASE / "Karaoke Videos"), "soundfont": "", "encoder": "auto",
+        self.settings = {"library": "", "videos": str(conv.BASE / "Karaoke Videos"), "soundfont": "", "encoder": "auto", "guide": "low",
                          "cpus": min(4, os.cpu_count() or 4)}
         self.settings.update({k: v for k, v in self._load("settings.json").items() if k in self.settings})
         self.songs = {}
@@ -129,6 +129,10 @@ class Service:
             if new["encoder"] not in ("auto", *conv.ENCODERS):
                 raise ValueError("Unknown video encoder.")
             merged["encoder"] = new["encoder"]
+        if "guide" in new:
+            if new["guide"] not in conv.GUIDE:
+                raise ValueError("Unknown level of the guide melody.")
+            merged["guide"] = new["guide"]
         if "cpus" in new:
             try:
                 merged["cpus"] = max(1, min(int(new["cpus"]), os.cpu_count() or 1))
@@ -387,7 +391,7 @@ class Service:
                 settings = dict(self.settings)
                 cpus = conv.limit_cpus(settings["cpus"])
                 encoder = conv.choose_encoder(settings["encoder"], self._encoder_works)
-                conv.convert(song.source, song.output, self.soundfont(), len(cpus), encoder, self._job)
+                conv.convert(song.source, song.output, self.soundfont(), len(cpus), encoder, self._job, settings["guide"])
                 log.info("converted %s in %.0f s (%s)", song.source.stem, time.monotonic() - self._started, encoder)
             except conv.Cancelled:
                 log.info("stopped %s", song.source.stem)

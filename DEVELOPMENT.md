@@ -84,6 +84,7 @@ Name files `Artist - Title.mid` to get the right title screen. Videos are writte
 | `--encoder NAME` | `auto` (default), `nvenc`, `quicksync` or `cpu`. Falls back to the CPU when the hardware is missing or fails |
 | `--cpus N` | Logical CPUs to use, least powerful first (default: 4) |
 | `--fast` | Use every CPU. Quicker, but do not run it during a live set |
+| `--guide LEVEL` | `normal`, `low` (default) or `off`: the melody that doubles the singer, when it is recognised |
 | `--force` | Rebuild existing videos, for example after changing the SoundFont |
 | `--sf2 FILE` | Use a specific SoundFont |
 | `--output FOLDER` | Write videos somewhere else |

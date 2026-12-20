@@ -39,6 +39,35 @@ class ConvertTest(unittest.TestCase):
             f.write_bytes(data)
             return conv.read_song(f)
 
+    def test_guide_melody(self):
+        # 40 syllables sung on channel 1 (the guide), then a solo of the same instrument; channel 2 plays twice as many notes.
+        track, velocities = b"", {"guide": [], "other": []}
+
+        def note(delta, channel, kind):
+            nonlocal track
+            track += bytes([delta, 0x90 | channel, 60, 100])
+            velocities[kind].append(len(track) - 1)
+            track += bytes([0, 0x80 | channel, 60, 0])
+
+        for i in range(40):
+            track += b"\x00\xff\x05\x03la" + (b"\r" if i % 8 == 7 else b" ")
+            note(0, 0, "guide")
+            note(0, 1, "other")
+            note(120, 1, "other")
+            track += b"\x78\xff\x06\x00"
+        track += b"\x9e\x00\xff\x06\x00"                           # 8 beats later
+        for i in range(10):
+            note(120, 0, "other")
+        data = b"MThd" + struct.pack(">IHHH", 6, 0, 1, 480) + b"MTrk" + struct.pack(">I", len(track) + 4) + track + b"\x00\xff\x2f\x00"
+        for source in (data, b"RIFF\x00\x00\x00\x00RMIDdata\x00\x00\x00\x00" + data):
+            song = self.read(source)
+            self.assertEqual(sorted(14 + 8 + p for p in velocities["guide"]), sorted(song.guide))
+            self.assertEqual(sorted(14 + 8 + p for p in velocities["other"]), sorted(song.others))
+            quiet = conv.silence(source, song.guide)
+            self.assertEqual(({quiet[p] for p in song.guide}, {quiet[p] for p in song.others}), ({0}, {100}))
+            self.assertEqual(conv.silence(source, ()), data)
+        self.assertEqual(self.read(midi(["la "] * 10)).guide, set())    # too few syllables to be sure
+
     def test_lyrics_timing_accents_and_credits(self):
         song = self.read(midi(WORDS))
         self.assertEqual(len(song.lines), 6)
@@ -116,7 +145,8 @@ class ServerBase(unittest.TestCase):
 
         self.order, self.slow = [], set()
 
-        def fake_convert(source, output, sf2, cpus, encoder, job):
+        def fake_convert(source, output, sf2, cpus, encoder, job, guide):
+            self.guide = guide
             self.order.append(source.stem)
             if source.stem in self.slow:
                 for _ in range(200):
@@ -308,7 +338,7 @@ class ServerTest(ServerBase):
         self.assertEqual(self.call("POST", "/api/browse/other")[0].status, 404)
 
     def test_settings_are_checked_and_saved(self):
-        for bad in ({"library": "Z:\\missing"}, {"encoder": "magic"}, {"cpus": "many"}, {"videos": "relative"}, {"soundfont": __file__}):
+        for bad in ({"library": "Z:\\missing"}, {"encoder": "magic"}, {"cpus": "many"}, {"guide": "loud"}, {"videos": "relative"}, {"soundfont": __file__}):
             self.assertEqual(self.call("POST", "/api/settings", bad)[0].status, 400, bad)
         self.assertEqual(self.call("POST", "/api/settings", {"encoder": "cpu", "cpus": 2})[0].status, 200)
         again = server.Service(self.service.data)

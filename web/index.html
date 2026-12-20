@@ -110,6 +110,15 @@
           <div class="pick"><input id="soundfont" name="soundfont" spellcheck="false"><button type="button" data-pick="soundfont" aria-label="Browse: SoundFont">Browse…</button></div>
           <span id="basic" class="note" hidden>Using a basic SoundFont. Choose a better one before converting your songs: videos that are ready keep the old sound until you rebuild them.</span>
         </div>
+        <div class="field">
+          <label for="guide">Guide melody</label>
+          <select id="guide" name="guide">
+            <option value="normal">Normal</option>
+            <option value="low">Low</option>
+            <option value="off">Off</option>
+          </select>
+          <span class="note">The instrument that plays the singer's part. Rebuild the videos that are ready to change it.</span>
+        </div>
         <label>Video encoder<select name="encoder">
           <option value="auto">Automatic</option>
           <option value="nvenc">NVIDIA NVENC</option>

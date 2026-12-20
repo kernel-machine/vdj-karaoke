@@ -42,6 +42,9 @@ videos. It is meant for public release.
   plugin into VirtualDJ on every start if it is missing or different.
 - The user saw "Not converted" stay in VirtualDJ after a conversion. The SDK cannot update a listed track, so the comment
   now holds only fixed facts.
+- Guide melody: found by comparing each channel with the syllables while someone sings (444 of 500 songs sampled from the
+  author's 10,273; nearly always channel 4). When in doubt the song stays as it is. "Low" synthesizes it apart and puts it
+  15 LU under the music: in four files it was from 11 LU under to 7 LU over. It adds 1-2.5 s to a conversion.
 - The plugin needs the Microsoft C++ ABI: MinGW lays out the SDK's virtual destructor differently.
 - `get_tools.py` pins the SHA-256 of ffmpeg, FluidSynth and the basic SoundFont, MuseScore General (MIT).
   GeneralUser GS was left out: its author asks not to link to the file directly. They are downloaded from their publishers, not
