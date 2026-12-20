@@ -221,7 +221,7 @@ class ServerTest(ServerBase):
             line = self.call("GET", "/api/vdj/search?q=diamante")[1].decode().split("\t")
             self.assertEqual((line[3] != "0", line[4]), (True, "With lyrics"))
             (self.library / "Zucchero - Baila.mid").write_bytes(midi(WORDS))
-            with mock.patch.object(self.service, "wait_for_details"):      # not read in time: claim nothing
+            with mock.patch.object(self.service, "read_now"), mock.patch.object(self.service, "_spawn"):      # not read in time: claim nothing
                 self.service.scan()
                 self.assertEqual(self.call("GET", "/api/vdj/search?q=baila")[1].decode().split("\t")[3:5], ["0", ""])
 
@@ -261,7 +261,8 @@ class ServerTest(ServerBase):
             output.parent.mkdir(parents=True, exist_ok=True)
             output.write_bytes(plain)
 
-        self.service.wait_for_details(self.service.find())
+        for song in self.service.find():
+            song.known, song.duration = False, 0                    # a large library, not read yet
         with mock.patch.object(conv, "convert", slow_convert):
             r, url = self.call("GET", "/api/vdj/stream/" + self.id("Waterloo"))
             path = "/" + url.decode().split("/", 3)[3]

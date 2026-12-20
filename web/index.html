@@ -4,143 +4,201 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>VDJ Karaoke</title>
-<link rel="icon" href="data:,">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='%231c1cb8' d='M0 0h16v16H0z'/%3E%3Cpath fill='%23ffe81a' d='M2 5h7v6H2z'/%3E%3Cpath fill='%23fff' d='M9 5h5v6H9z'/%3E%3C/svg%3E">
 <style>
+  /* The page is a karaoke screen: the blue of CD+G discs, white words, and yellow for what has been sung.
+     So yellow means "done" everywhere: the song on the screen fills up, and the titles that are ready are yellow.
+     No moving effects: the page stays open while VirtualDJ plays. */
   :root {
     color-scheme: dark;
-    --bg: #0b0a17; --panel: #15132a; --line: #2b2848; --text: #eceaf6; --muted: #a29fc0;
-    --sung: #ffd700; --good: #7fd6a4; --bad: #ff8f8f;
+    --screen: #1c1cb8; --deep: #11116e; --well: #0b0b50; --edge: #5a5ce6;
+    --word: #fff; --next: #b4b7ff; --sung: #ffe81a; --bad: #ffb0c4;
+    --gap: clamp(16px, 4vw, 56px);
   }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 "Segoe UI", system-ui, sans-serif; }
-  header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; padding: 18px 24px; border-bottom: 1px solid var(--line); }
-  h1 { font-size: 22px; margin: 0; letter-spacing: -.01em; }
-  h1 span { color: var(--sung); }
-  h2 { font-size: 15px; margin: 0 0 12px; }
-  #status { color: var(--muted); flex: 1; min-width: 0; }
-  main { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 24px; padding: 24px; max-width: 1500px; margin: 0 auto; align-items: start; }
-  .column { display: grid; gap: 24px; min-width: 0; }
-  section.box { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px; min-width: 0; }
-  button, input, select { font: inherit; color: inherit; border: 1px solid var(--line); border-radius: 6px; background: #1d1a38; padding: 7px 12px; }
+  [hidden] { display: none !important; }
+  .unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  body { margin: 0; background: var(--deep); color: var(--word); font: 17px/1.4 Bahnschrift, "Segoe UI", system-ui, sans-serif; }
+  h1, h2, h3, p { margin: 0; }
+  p, td, li, pre { overflow-wrap: anywhere; }
+
+  button, input, select { font: inherit; color: inherit; border: 2px solid var(--edge); border-radius: 0; background: transparent; min-height: 44px; padding: 6px 16px; }
+  input, select { background: var(--well); width: 100%; min-width: 0; text-overflow: ellipsis; }
+  select option { background: var(--well); }
+  input::placeholder { color: var(--next); opacity: 1; }
   button { cursor: pointer; white-space: nowrap; }
-  button:hover:not(:disabled) { border-color: var(--muted); }
+  button:hover:not(:disabled), a.button:hover { background: var(--word); border-color: var(--word); color: var(--deep); }
   button:disabled { opacity: .45; cursor: default; }
-  button.main { background: var(--sung); border-color: var(--sung); color: #17130a; font-weight: 600; }
-  button.small { padding: 3px 10px; font-size: 13px; }
-  :focus-visible { outline: 2px solid var(--sung); outline-offset: 2px; }
-  a { color: var(--sung); }
-  .tools { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
-  .tools input { flex: 1 1 220px; min-width: 0; }
-  .scroll { overflow-x: auto; }
-  table { border-collapse: collapse; width: 100%; }
-  th { text-align: left; font-weight: 400; font-size: 13px; color: var(--muted); }
-  th, td { padding: 8px 12px 8px 0; border-bottom: 1px solid var(--line); vertical-align: middle; }
-  td:last-child, th:last-child { text-align: right; padding-right: 0; }
-  td.length { font-variant-numeric: tabular-nums; color: var(--muted); }
-  .artist, .note { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
-  .error { color: var(--bad); font-size: 13px; overflow-wrap: anywhere; }
-  .state { white-space: nowrap; font-size: 13px; color: var(--muted); }
-  .state.ready { color: var(--good); }
-  .state.converting { color: var(--sung); }
-  .state.failed { color: var(--bad); }
-  #problems { margin: 24px auto 0; width: calc(100% - 48px); max-width: 1452px; padding: 12px 16px; border: 1px solid var(--bad); border-radius: 8px; background: #2c1322; color: #ffc9c9; }
-  #problems:empty { display: none; }
-  #problems p { margin: 0; overflow-wrap: anywhere; }
-  #problems p::before { content: "⚠ "; }
+  button.main { background: var(--sung); border-color: var(--sung); color: var(--well); font-weight: 600; }
+  button.small, a.button { min-height: 36px; padding: 3px 12px; font-size: 15px; }
+  a.button { display: inline-flex; align-items: center; border: 2px solid var(--edge); color: inherit; text-decoration: none; }
+  :focus-visible { outline: 3px solid var(--word); outline-offset: 2px; }
   [aria-invalid=true] { border-color: var(--bad); }
-  #status.error { font-size: inherit; color: var(--bad); }
-  form { display: grid; gap: 14px; }
-  label { display: grid; gap: 5px; font-size: 13px; color: var(--muted); }
-  label input, label select, .pick input { color: var(--text); font-size: 14px; width: 100%; }
-  .field { display: grid; gap: 5px; }
+
+  .screen { background: var(--screen); padding: 20px var(--gap) clamp(32px, 6vh, 72px); }
+  .top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; }
+  h1 { font-size: 20px; font-weight: 700; }
+  #status { flex: 1; min-width: 12ch; color: var(--next); }
+  #lyrics { display: grid; align-content: center; justify-items: center; gap: 10px; min-height: clamp(230px, 36vh, 380px); text-align: center; font-stretch: 75%; }
+  #lyrics p { max-width: min(100%, 30ch); text-wrap: balance; }
+  #lyrics .after { max-width: min(100%, 60ch); }
+  .above { font-size: 24px; color: var(--next); }
+  .line { font-size: clamp(44px, 8.5vw, 116px); line-height: 1; font-weight: 700; }
+  .line.long { font-size: clamp(32px, 4.8vw, 66px); line-height: 1.08; }
+  .after { font-size: clamp(20px, 2.4vw, 32px); line-height: 1.2; color: var(--next); }
+  #lyrics .line + .after { margin-top: 14px; }
+  .sung { color: var(--sung); }
+  .bottom { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 12px 24px; min-height: 44px; }
+
+  #message { padding: 14px var(--gap); background: var(--bad); color: var(--well); font-weight: 600; }
+  main { padding: 0 var(--gap) 64px; max-width: 1500px; margin: 0 auto; }
+  main > section, main > form { display: grid; grid-template-columns: minmax(150px, 1fr) minmax(0, 4fr); gap: 16px clamp(16px, 4vw, 64px); padding: 40px 0; border-bottom: 2px solid var(--screen); }
+  h2 { font-size: 38px; line-height: 1; font-weight: 700; font-stretch: 75%; }
+  .note { color: var(--next); font-size: 15px; }
+  .error { color: var(--bad); font-size: 15px; }
+
+  .find { display: flex; flex-wrap: wrap; gap: 12px; }
+  .find input { flex: 1 1 320px; width: auto; min-height: 60px; font-size: 24px; }
+  .find button { min-height: 60px; }
+  .under { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 24px; margin-top: 12px; }
+  table { border-collapse: collapse; width: 100%; margin-top: 16px; }
+  th { text-align: left; font-weight: 400; font-size: 15px; color: var(--next); }
+  th, td { padding: 10px 20px 10px 0; border-top: 2px solid var(--screen); }
+  thead th { border: 0; padding-bottom: 4px; }
+  th:last-child, td:last-child { text-align: right; padding-right: 0; }
+  .title { font-size: 25px; line-height: 1.1; font-weight: 600; font-stretch: 75%; }
+  .ready .title, .ready .state { color: var(--sung); }
+  .failed .state { color: var(--bad); }
+  .state, .length { white-space: nowrap; }
+  .length { font-variant-numeric: tabular-nums; }
+  .actions { display: flex; justify-content: flex-end; gap: 8px; }
+
+  .fields { display: grid; gap: 22px; max-width: 900px; }
+  .field { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 4px 24px; align-items: center; }
+  .field > .note { grid-column: 2; }
   .pick { display: flex; gap: 8px; }
-  .pick input { flex: 1; min-width: 0; }
-  input[type=range] { padding: 0; accent-color: var(--sung); }
-  #log { margin: 0; max-height: 220px; overflow: auto; font: 12px/1.5 Consolas, monospace; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
-  .row { display: flex; justify-content: space-between; gap: 12px; align-items: center; }
-  ol { margin: 10px 0 0; padding: 0; list-style: none; color: var(--muted); font-size: 13px; }
-  ol li { padding: 3px 0; overflow-wrap: anywhere; }
-  @media (max-width: 1000px) { main { grid-template-columns: minmax(0, 1fr); padding: 16px; } #problems { margin-top: 16px; width: calc(100% - 32px); } }
+  fieldset { display: flex; border: 0; margin: 0; padding: 0; }
+  fieldset label { flex: 1; position: relative; }
+  fieldset input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+  fieldset span { display: grid; place-items: center; min-height: 44px; border: 2px solid var(--edge); background: var(--well); }
+  fieldset label + label span { margin-left: -2px; }
+  fieldset input:hover + span { background: var(--screen); }
+  fieldset input:checked + span { background: var(--word); border-color: var(--word); color: var(--deep); font-weight: 600; }
+  fieldset input:focus-visible + span { outline: 3px solid var(--word); outline-offset: 2px; }
+  input[type=range] { appearance: none; border: 0; padding: 0; background: none; cursor: pointer; }
+  input[type=range]::-webkit-slider-runnable-track { height: 14px; background: var(--well); border: 2px solid var(--edge); }
+  input[type=range]::-webkit-slider-thumb { appearance: none; width: 18px; height: 34px; margin-top: -12px; background: var(--word); border: 0; }
+  input[type=range]::-moz-range-track { height: 10px; background: var(--well); border: 2px solid var(--edge); }
+  input[type=range]::-moz-range-thumb { width: 18px; height: 34px; background: var(--word); border: 0; border-radius: 0; }
+  .save { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 12px; padding: 14px 0; background: var(--deep); }
+  .save span { flex: 1; }
+  .save.dirty { position: sticky; bottom: 0; border-top: 2px solid var(--sung); }
+
+  .used { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 16px; }
+  .amount { font-size: 58px; line-height: 1; font-weight: 700; font-stretch: 75%; }
+  pre { margin: 0; max-height: 260px; overflow: auto; font: 14px/1.6 Consolas, monospace; color: var(--next); white-space: pre-wrap; }
+
+  @media (max-width: 860px) {
+    main > section, main > form { grid-template-columns: minmax(0, 1fr); padding: 28px 0; }
+    .field { grid-template-columns: minmax(0, 1fr); }
+    .field > .note { grid-column: 1; }
+  }
+  @media (max-width: 620px) {
+    thead { display: none; }
+    tr { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; padding: 12px 0; border-top: 2px solid var(--screen); }
+    td, td:last-child { border: 0; padding: 0; text-align: left; }
+    td:first-child, td:last-child { grid-column: 1 / -1; }
+    .actions { justify-content: flex-start; }
+  }
 </style>
 </head>
 <body>
-<header>
-  <h1><span>VDJ</span> Karaoke</h1>
-  <div id="status" role="status">Connecting…</div>
-  <button id="stop">Stop service</button>
+<header class="screen">
+  <div class="top">
+    <h1>VDJ Karaoke</h1>
+    <div id="status" role="status">Connecting…</div>
+    <button id="stop" class="small">Stop service</button>
+  </div>
+  <div id="lyrics"></div>
+  <div id="problems" class="unseen" role="alert"></div>
+  <div class="bottom"><span id="left"></span><button id="cancel" hidden>Stop all conversions</button></div>
 </header>
-<div id="problems" role="alert"></div>
+<div id="message" role="alert" hidden></div>
 <main>
-  <div class="column">
-    <section class="box">
-      <h2>Songs</h2>
-      <div class="tools">
-        <input id="search" type="search" placeholder="Find a song by artist, title or folder" aria-label="Find songs">
-        <button id="rescan">Rescan folder</button>
+  <section>
+    <h2>Songs</h2>
+    <div>
+      <div class="find">
+        <input id="search" type="search" placeholder="Artist, title or folder" aria-label="Find songs">
         <button id="prepare" class="main" disabled>Convert all songs</button>
       </div>
-      <p id="count" class="note" role="status"></p>
-      <div id="results" class="scroll" hidden>
-        <table>
-          <thead><tr><th>Song</th><th>Length</th><th>Video</th><th></th></tr></thead>
-          <tbody id="songs"></tbody>
-        </table>
+      <div class="under"><p id="count" class="note" role="status"></p><button id="rescan" class="small">Rescan folder</button></div>
+      <table id="results" hidden>
+        <thead><tr><th>Song</th><th>Length</th><th>Video</th><th></th></tr></thead>
+        <tbody id="songs"></tbody>
+      </table>
+    </div>
+  </section>
+  <form id="settings">
+    <h2>Settings</h2>
+    <div class="fields">
+      <div class="field">
+        <label for="library">Song folder</label>
+        <div class="pick"><input id="library" name="library" placeholder="Your MIDI and KAR files" spellcheck="false"><button type="button" data-pick="library" aria-label="Browse: Song folder">Browse…</button></div>
       </div>
-    </section>
-    <section class="box">
-      <div class="row"><h2>Conversion</h2><button id="cancel" class="small">Stop all</button></div>
-      <div id="current"></div>
-      <ol id="queue"></ol>
-    </section>
-  </div>
-  <aside class="column">
-    <section class="box">
-      <h2>Settings</h2>
-      <form id="settings">
-        <div class="field">
-          <label for="library">Song folder (MIDI/KAR)</label>
-          <div class="pick"><input id="library" name="library" placeholder="C:\Karaoke" spellcheck="false"><button type="button" data-pick="library" aria-label="Browse: Song folder (MIDI/KAR)">Browse…</button></div>
-        </div>
-        <div class="field">
-          <label for="videos">Video folder</label>
-          <div class="pick"><input id="videos" name="videos" spellcheck="false"><button type="button" data-pick="videos" aria-label="Browse: Video folder">Browse…</button></div>
-        </div>
-        <div class="field">
-          <label for="soundfont">SoundFont</label>
-          <div class="pick"><input id="soundfont" name="soundfont" spellcheck="false"><button type="button" data-pick="soundfont" aria-label="Browse: SoundFont">Browse…</button></div>
-          <span id="basic" class="note" hidden>Using a basic SoundFont. Choose a better one before converting your songs: videos that are ready keep the old sound until you rebuild them.</span>
-        </div>
-        <div class="field">
-          <label for="guide">Guide melody</label>
-          <select id="guide" name="guide">
-            <option value="normal">Normal</option>
-            <option value="low">Low</option>
-            <option value="off">Off</option>
-          </select>
-          <span class="note">The instrument that plays the singer's part. Rebuild the videos that are ready to change it.</span>
-        </div>
-        <label>Video encoder<select name="encoder">
+      <div class="field">
+        <label for="videos">Video folder</label>
+        <div class="pick"><input id="videos" name="videos" placeholder="Where to save the videos" spellcheck="false"><button type="button" data-pick="videos" aria-label="Browse: Video folder">Browse…</button></div>
+      </div>
+      <div class="field">
+        <label for="soundfont">SoundFont</label>
+        <div class="pick"><input id="soundfont" name="soundfont" spellcheck="false"><button type="button" data-pick="soundfont" aria-label="Browse: SoundFont">Browse…</button></div>
+        <span id="basic" class="note" hidden>This is the basic one. Choose a better one before you convert your songs: videos that are ready keep the old sound until you rebuild them.</span>
+      </div>
+      <div class="field">
+        <span id="guide-name">Guide melody</span>
+        <fieldset aria-labelledby="guide-name">
+          <label><input type="radio" name="guide" value="normal"><span>Normal</span></label>
+          <label><input type="radio" name="guide" value="low"><span>Low</span></label>
+          <label><input type="radio" name="guide" value="off"><span>Off</span></label>
+        </fieldset>
+        <span class="note">The instrument that plays the singer's part. Videos that are ready change only when you rebuild them.</span>
+      </div>
+      <div class="field">
+        <label for="encoder">Video encoder</label>
+        <select id="encoder" name="encoder">
           <option value="auto">Automatic</option>
           <option value="nvenc">NVIDIA NVENC</option>
           <option value="quicksync">Intel Quick Sync</option>
           <option value="cpu">CPU</option>
-        </select></label>
-        <label><span id="cpuText"></span><input name="cpus" type="range" min="1" max="4"></label>
-        <div class="row"><span id="saved" class="note" role="status"></span><button class="main">Save settings</button></div>
-      </form>
-    </section>
-    <section class="box">
-      <div class="row"><h2>Converted videos</h2><button id="clear" class="small" disabled>Delete all…</button></div>
-      <div id="videos-used" class="note" role="status">Checking…</div>
-    </section>
-    <section class="box"><h2>Log</h2><pre id="log"></pre></section>
-  </aside>
+        </select>
+      </div>
+      <div class="field">
+        <label for="cpus">CPU limit</label>
+        <input id="cpus" name="cpus" type="range" min="1" max="4" aria-describedby="cpuText">
+        <span id="cpuText" class="note"></span>
+      </div>
+      <div id="save" class="save"><span id="saved" class="note" role="status"></span><button type="button" id="discard" hidden>Discard changes</button><button class="main">Save settings</button></div>
+    </div>
+  </form>
+  <section>
+    <h2>Videos</h2>
+    <div class="used">
+      <div role="status"><p id="amount" class="amount" hidden></p><p id="videos-used" class="note">The space they take is shown when no song is being converted.</p></div>
+      <button id="clear" disabled>Delete all videos…</button>
+    </div>
+  </section>
+  <section>
+    <h2>Log</h2>
+    <pre id="log" tabindex="0" aria-label="Log"></pre>
+  </section>
 </main>
 <script>
 const $ = id => document.getElementById(id);
 const form = $('settings');
+const number = n => n.toLocaleString('en');
 const STATES = {new: 'Not converted', queued: 'Waiting', converting: 'Converting', ready: 'Ready', failed: 'Failed'};
-let state = null, shownProblems = '', revision = -1, videosRevision = -1, videos = {count: 0, bytes: 0}, dirty = false, stopped = false;
+let state = null, revision = -1, videosRevision = -1, videos = {count: 0, bytes: 0}, dirty = false, stopped = false, shownLyrics = '';
 
 function el(tag, text, cls) {
   const e = document.createElement(tag);
@@ -157,7 +215,50 @@ async function post(path, body = {}) {
   refresh();
   return r.json();
 }
-const run = promise => promise.catch(e => { $('status').textContent = e.message; });
+let messageTimer;
+function say(text) {
+  $('message').textContent = text;
+  $('message').hidden = false;
+  clearTimeout(messageTimer);
+  messageTimer = setTimeout(() => { $('message').hidden = true; }, 10000);
+}
+const run = promise => promise.catch(e => say(e.message));
+
+function setText(id, text) {                                 // only when it changes, or screen readers would repeat it
+  if ($(id).textContent !== text) $(id).textContent = text;
+}
+
+// A line of the screen: the first part is already sung, as far as the work has gone.
+function lyric(text, done, cls = 'line') {
+  const p = el('p', null, cls + (cls === 'line' && text.length > 26 ? ' long' : '')), n = Math.round(text.length * done);
+  if (n) p.append(el('span', text.slice(0, n), 'sung'));
+  p.append(text.slice(n));
+  return p;
+}
+
+function showLyrics(...lines) {
+  const key = lines.map(l => l.outerHTML).join('');
+  if (key !== shownLyrics) $('lyrics').replaceChildren(...lines);
+  shownLyrics = key;
+}
+
+const share = text => Number((/(\d+)%/.exec(text) || [0, 0])[1]) / 100;
+
+function about(seconds) {
+  const minutes = Math.round(seconds / 60);
+  return minutes < 1 ? 'less than a minute left' : minutes < 60 ? `about ${minutes} min left` : `about ${number(Math.round(minutes / 60))} h left`;
+}
+
+function showScreen() {
+  const c = state.current, after = text => lyric(text, 0, 'after');
+  if (state.problems.length) {
+    // The one that is moving comes first: "Downloading ffmpeg: 40%".
+    const problems = [...state.problems].sort((a, b) => share(b) - share(a));
+    return showLyrics(lyric(problems[0], share(problems[0])), ...problems.slice(1).map(after));
+  }
+  if (!c) return showLyrics(lyric('Ready for the next song', 0), after('Load it in VirtualDJ, or convert it here before the show.'));
+  showLyrics(...(c.artist ? [lyric(c.artist, 0, 'above')] : []), lyric(c.title, c.progress), ...state.queue.slice(0, 2).map(s => after(label(s))));
+}
 
 function button(text, name, action) {
   const b = el('button', text, 'small');
@@ -182,44 +283,44 @@ async function loadSongs() {
   if (!q) {
     $('songs').replaceChildren();
     found = state ? state.songs : 0;
-    return showCount(found ? `${found} songs in the library. Search to see or convert single songs.` : 'No songs yet. Set the song folder in Settings.', found);
+    return showCount(found ? `${number(found)} ${found === 1 ? 'song' : 'songs'} in your folder. Search to see them or convert only some.` : 'No songs yet. Choose your song folder in Settings.', found);
   }
   const data = await (await fetch('/api/songs?' + new URLSearchParams({q}))).json();
   if (q !== searched()) return;                              // a newer search is on its way
   found = data.total;
   $('results').hidden = !found;
   $('songs').replaceChildren(...data.songs.map(s => {
-    const tr = el('tr'), name = el('td'), actions = el('td');
-    name.append(el('div', s.title), el('div', [s.artist, s.folder].filter(Boolean).join(' · '), 'artist'));
+    const tr = el('tr', null, s.state), name = el('td'), last = el('td'), actions = el('div', null, 'actions');
+    name.append(el('div', s.title, 'title'), el('div', [s.artist, s.folder].filter(Boolean).join(', '), 'note'));
     if (s.error) name.append(el('div', s.error, 'error'));
     else if (!s.lyrics) name.append(el('div', 'No lyrics in this file', 'note'));
     if (s.state === 'ready') {
-      const a = el('a', 'Preview');
+      const a = el('a', 'Preview', 'button');
       a.href = `/media/${s.id}/preview.mp4`; a.target = '_blank'; a.setAttribute('aria-label', 'Preview: ' + label(s));
-      actions.append(a, ' ', button('Rebuild', label(s), () => post('/api/prepare/' + s.id, {force: true})));
+      actions.append(a, button('Rebuild', label(s), () => post('/api/prepare/' + s.id, {force: true})));
     } else if (s.state === 'queued' || s.state === 'converting') {
       actions.append(button('Stop', label(s), () => post('/api/cancel/' + s.id)));
     } else {
       actions.append(button(s.state === 'failed' ? 'Try again' : 'Convert', label(s), () => post('/api/prepare/' + s.id)));
     }
-    actions.style.whiteSpace = 'nowrap';
-    tr.append(name, el('td', length(s.duration), 'length'), el('td', STATES[s.state], 'state ' + s.state), actions);
+    last.append(actions);
+    tr.append(name, el('td', length(s.duration), 'length'), el('td', STATES[s.state], 'state'), last);
     return tr;
   }));
   showCount(!found ? 'No songs match this search.'
-    : found > data.songs.length ? `Showing ${data.songs.length} of ${found} songs found. Type more to narrow the search.` : `${found} found`,
+    : found > data.songs.length ? `Showing ${data.songs.length} of ${number(found)} songs found. Type more to narrow the search.` : `${number(found)} found`,
     found > data.songs.length || data.songs.some(s => s.state === 'new' || s.state === 'failed'));
 }
 
 function cpuText() {
   const n = Number(form.cpus.value), all = Number(form.cpus.max);
-  $('cpuText').textContent = `CPU limit: ${n} of ${all}` + (n > all / 2 ? ' (not recommended during a live set)' : '');
+  $('cpuText').textContent = `${n} of ${all} processors` + (n > all / 2 ? '. Too many for a live set.' : '');
 }
 
 function fillSettings() {
   form.cpus.max = state.cpuCount;
   for (const [key, value] of Object.entries(state.settings)) form[key].value = value;
-  form.soundfont.placeholder = state.soundfont ? `Automatic: ${state.soundfont}` : 'C:\\SoundFonts\\GeneralUser.sf2';
+  form.soundfont.placeholder = state.soundfont ? `Automatic: ${state.soundfont}` : 'A General MIDI .sf2 or .sf3 file';
   cpuText();
 }
 
@@ -235,13 +336,15 @@ function note(text, isError) {
 }
 
 const size = bytes => bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.ceil(bytes / 1e6)} MB`;
-const plural = n => `${n} video${n === 1 ? '' : 's'}`;
+const plural = n => `${number(n)} video${n === 1 ? '' : 's'}`;
 
 // Counting reads the whole video folder, so it waits until no song is being converted.
 async function countVideos() {
   videosRevision = state.revision;
   videos = await (await fetch('/api/videos')).json();
-  $('videos-used').textContent = videos.count ? `${plural(videos.count)}, ${size(videos.bytes)}` : 'No videos yet.';
+  $('amount').hidden = false;
+  setText('amount', size(videos.bytes));
+  setText('videos-used', videos.count ? `${plural(videos.count)} made by this program` : 'No videos yet');
 }
 
 async function refresh() {
@@ -249,20 +352,20 @@ async function refresh() {
   try {
     state = await (await fetch('/api/state')).json();
   } catch {
-    $('status').textContent = 'The service is not running. Start it with start.bat.';
+    if (stopped) return;
+    setText('status', 'Not connected');
+    showLyrics(lyric('The service is not running', 0), lyric('Open start.bat to start it.', 0, 'after'));
+    setText('left', '');
+    $('cancel').hidden = true;
     return;
   }
+  if (stopped) return;                                       // stopped while the answer was on its way
   const c = state.current;
-  $('status').textContent = state.problems.length ? 'Not ready yet' : c ? `Converting, ${state.queued} waiting` : 'Ready for VirtualDJ';
-  $('status').className = state.problems.length ? 'error' : '';
-  const problems = state.problems.join('\n');
-  if (problems !== shownProblems) {                          // or screen readers would repeat them at every refresh
-    shownProblems = problems;
-    $('problems').replaceChildren(...state.problems.map(p => el('p', p)));
-  }
-  $('current').replaceChildren(...(c ? [el('div', label(c)), el('div', `Converting for ${c.seconds} s`, 'state converting')] : [el('div', 'Nothing to convert', 'note')]));
-  $('queue').replaceChildren(...state.queue.slice(0, 8).map(s => el('li', label(s))), ...(state.queued > 8 ? [el('li', `and ${state.queued - 8} more`)] : []));
-  $('cancel').disabled = !c && !state.queued;
+  setText('status', state.problems.length ? 'Not ready yet' : c ? 'Converting' : 'Ready for VirtualDJ');
+  showScreen();
+  setText('problems', state.problems.filter(p => !p.includes('%')).join(' '));      // for screen readers
+  setText('left', c ? (state.queued ? `${number(state.queued)} more waiting, ` : '') + about(state.left) : '');
+  $('cancel').hidden = !c && !state.queued;
   for (const o of form.encoder.options) {
     if (o.dataset.name === undefined) o.dataset.name = o.textContent;
     const missing = state.encoders[o.value] === false;
@@ -296,16 +399,28 @@ $('clear').onclick = () => {
   run(post('/api/videos/clear').then(r => { if (r.kept) alert(`${plural(r.kept)} in use could not be deleted.`); }));
 };
 $('cancel').onclick = () => run(post('/api/cancel'));
-$('stop').onclick = () => run(post('/api/shutdown').then(() => { stopped = true; $('status').textContent = 'Service stopped. Start it again with start.bat.'; }));
-form.oninput = () => { dirty = true; note(''); cpuText(); markPaths(); };
+$('stop').onclick = () => run(post('/api/shutdown').then(() => {
+  stopped = true;
+  setText('status', 'Stopped');
+  showLyrics(lyric('The service has stopped', 0), lyric('Open start.bat to start it again.', 0, 'after'));
+  setText('left', '');
+  $('cancel').hidden = true;
+}));
+function setDirty(value) {
+  dirty = value;
+  $('discard').hidden = !value;
+  $('save').classList.toggle('dirty', value);
+}
+form.oninput = () => { setDirty(true); note('Not saved yet'); cpuText(); markPaths(); };
+$('discard').onclick = () => { setDirty(false); note(''); fillSettings(); markPaths(); };
 for (const b of document.querySelectorAll('[data-pick]')) b.onclick = async () => {
   const field = form[b.dataset.pick];
   b.disabled = true;
   note('Choose in the window that has just opened.');
   try {
     const {path} = await post('/api/browse/' + b.dataset.pick, {current: field.value});
-    if (path && path !== field.value) { field.value = path; form.oninput(); note('Not saved yet'); }
-    else note('');
+    if (path && path !== field.value) { field.value = path; form.oninput(); }
+    else note(dirty ? 'Not saved yet' : '');
   } catch (err) { note(err.message, true); }
   b.disabled = false;
 };
@@ -313,7 +428,7 @@ form.onsubmit = async e => {
   e.preventDefault();
   try {
     await post('/api/settings', Object.fromEntries(new FormData(form)));
-    dirty = false;
+    setDirty(false);
     note('Saved');
   } catch (err) { note(err.message, true); }
 };

@@ -35,6 +35,7 @@ import live
 VERSION = "1.0.0"
 HOST, PORT = "127.0.0.1", 8766
 PANEL = f"http://{HOST}:{PORT}/"
+USUAL_LENGTH = 210               # seconds, for a song that has not been read yet
 START_WAIT = 20               # seconds allowed to start or stop the service
 DECK_WAIT = 55                # seconds a deck waits for a conversion; the plugin gives up after 65
 RESCAN_AFTER = 60             # seconds before browsing from VirtualDJ triggers a new scan
@@ -260,11 +261,21 @@ class Service:
             self._save("index.json", cache)
         self.revision += 1
 
-    def wait_for_details(self, songs, seconds=6):
-        """VirtualDJ may keep what it is told first, so give new songs a moment. The plugin waits 10 seconds."""
+    def read_now(self, songs, seconds=6):
+        """Read these songs ahead of the others: the first time, thousands of them take minutes.
+
+        VirtualDJ may keep what it is told first, and shows no progress without the length. The plugin waits 10 seconds."""
         deadline = time.monotonic() + seconds
-        while not self._stopping and time.monotonic() < deadline and not all(s.known for s in songs):
-            time.sleep(0.05)
+        for song in songs:
+            if self._stopping or time.monotonic() > deadline:
+                return
+            if not song.known:
+                try:
+                    parsed = conv.read_song(song.source)
+                    song.duration, song.lyrics = round(parsed.duration, 1), bool(parsed.lines)
+                except Exception as e:
+                    song.lyrics, song.error = False, f"Unreadable file: {e}"
+                song.known = True
 
     def find(self, query="", folder="all"):
         words = _plain(query).split()
@@ -359,6 +370,11 @@ class Service:
         with self._changed:
             return self._changed.wait_for(lambda: self._current != song_id and song_id not in self._queue, timeout)
 
+    def _share(self, song):
+        """How much of the current conversion is done, 0 to 1, judging by how long the last one took."""
+        x = (time.monotonic() - self._started) / max(1, self._pace * (song.duration or USUAL_LENGTH))
+        return 0.97 * x if x < 1 else 1 - 0.03 / x            # slows down near the end instead of stopping
+
     def progress(self, song_id):
         """Estimated progress of a conversion, 0 to 1, or None when the video is ready. Raise RuntimeError if it will not be."""
         song = self.songs[song_id]
@@ -366,8 +382,7 @@ class Service:
             if self._stopping:
                 raise RuntimeError("The service is stopping.")
             if self._current == song_id:
-                x = (time.monotonic() - self._started) / max(1, self._pace * song.duration)
-                return 0.95 * x if x < 1 else 1 - 0.05 / x    # slows down near the end instead of stopping
+                return self._share(song)
             if song_id in self._queue:
                 return 0.0
             if conv.is_ready(song.source, song.output):
@@ -476,12 +491,16 @@ class Service:
 
     def state(self):
         with self._changed:
-            queue, current, started = list(self._queue), self._current, self._started
+            queue, current, started = list(self._queue), self.songs.get(self._current), self._started
+            done = self._share(current) if current else 0
+            lengths = [self.songs[i].duration or USUAL_LENGTH for i in queue if i in self.songs]
+            left = self._pace * (sum(lengths) + (1 - done) * ((current.duration or USUAL_LENGTH) if current else 0))
         sf2, paths = self.soundfont(), self.path_problems()
         return {"version": VERSION, "revision": self.revision, "settings": self.settings, "soundfont": sf2.name if sf2 else "", "basicSoundfont": bool(sf2) and sf2.parent == conv.BASIC_SOUNDFONT,
                 "problems": self.problems(paths), "invalid": list(paths), "encoders": self.encoders, "cpuCount": os.cpu_count() or 1,
                 "songs": len(self.songs),
-                "current": self.describe(self.songs[current]) | {"seconds": round(time.monotonic() - started)} if current in self.songs else None,
+                "current": self.describe(current) | {"seconds": round(time.monotonic() - started), "progress": round(done, 3)} if current else None,
+                "left": round(left),
                 "queue": [self.describe(self.songs[i]) for i in queue[:50] if i in self.songs], "queued": len(queue),
                 "log": list(self.messages)[-60:]}
 
@@ -508,7 +527,7 @@ def make_handler(service, shutdown=lambda: None):
         return s.error or ("" if not s.known else "With lyrics" if s.lyrics else "No lyrics")
 
     def tracks(songs):
-        service.wait_for_details(songs)
+        service.read_now(songs)
         # id, title, artist, seconds, comment, is video, is karaoke
         return tsv((s.id, s.title, s.artist, round(s.duration), comment(s), 1, 1) for s in songs)
 
@@ -653,7 +672,8 @@ def make_handler(service, shutdown=lambda: None):
                 case ["api", "vdj", "stream", song_id]:
                     s = song(song_id)
                     # After a failure, or without the length, wait for the result: then VirtualDJ can show the reason.
-                    in_sight = s.known and s.duration and s.id not in service.failed and not service.problems()
+                    service.read_now([s])
+                    in_sight = s.duration and s.id not in service.failed and not service.problems()
                     service.request(s.id, urgent=True)
                     if not service.wait(s.id, 1 if in_sight else DECK_WAIT):
                         if in_sight:

@@ -54,7 +54,7 @@ changing it, build the plugin again first.
 | --- | --- |
 | `convert.py` | Reads lyrics and timing, synthesizes the audio and renders the video |
 | `server.py` | Local service: song index, queue, settings, video streaming |
-| `web/index.html` | Control panel |
+| `web/index.html` | Control panel. It looks like a karaoke screen: yellow means done. One file, only fonts that Windows has, no animations |
 | `live.py` | Sends a video to a deck while it is being converted, so that VirtualDJ shows a percentage |
 | `get_tools.py` | Downloads ffmpeg, FluidSynth and a basic SoundFont when they are missing |
 | `package.py` | Builds the zip for users, with Python included, in `dist/` |

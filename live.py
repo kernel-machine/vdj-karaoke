@@ -10,13 +10,15 @@ import time
 FTYP = struct.pack(">I4s4sI", 32, b"ftyp", b"isom", 512) + b"isomiso2avc1mp41"
 BYTES_PER_SECOND = 100_000           # room for the real video: those tried took 53,000 to 80,000
 MARGIN = 1_000_000
+MAX_FILLER = 250_000_000             # enough for 90% of a song of 4 minutes; longer ones jump from a lower percentage
 CHUNK = 256 * 1024
 
 
 def sizes(duration):
     """Return (size of the empty box, size of the whole file) for a song of this length."""
     room = int(duration * BYTES_PER_SECOND) + MARGIN
-    return 4 * room, len(FTYP) + 5 * room
+    filler = max(room, min(9 * room, MAX_FILLER))      # the percentage jumps to 100 once only the room is left
+    return filler, len(FTYP) + filler + room
 
 
 def _boxes(data, start, end):

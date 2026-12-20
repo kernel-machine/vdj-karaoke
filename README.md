@@ -62,7 +62,7 @@ other file.
 
 ## Free some space
 
-A video takes about 4 MB per minute. **Converted videos** in the control panel shows the space used, and **Delete all…**
+A video takes about 4 MB per minute. **Videos** in the control panel shows the space used, and **Delete all videos…**
 frees it. This deletes for good, but only videos made by this program: your songs and other videos are not touched.
 
 ## Update
@@ -77,7 +77,7 @@ Open `stop.bat`, close VirtualDJ and extract the new version over the old one. Y
 | Windows warns about `start.bat` | The file is not signed. If you downloaded it from this project, choose **More info**, then **Run anyway** |
 | "VDJ Karaoke" is not in VirtualDJ | Check that you have VirtualDJ Pro, open `start.bat`, then restart VirtualDJ |
 | VirtualDJ shows "Not running: open start.bat" | The service is stopped. Open `start.bat` |
-| A red box in the control panel | It says what is missing, such as a folder that is not set |
+| The control panel says "Not ready yet" | The top of the page says what is missing, such as a folder that is not set |
 | A download fails | Check the internet connection, then open `stop.bat` and `start.bat` |
 | A song fails to convert | Search for it in the control panel to read the reason. Often the file is damaged or is not a real MIDI file |
 | The melody over the singer is too loud | Set **Guide melody** to Low or Off and rebuild the video |
