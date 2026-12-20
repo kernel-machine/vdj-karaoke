@@ -165,6 +165,14 @@
         <span class="note">The instrument that plays the singer's part. Videos that are ready change only when you rebuild them.</span>
       </div>
       <div class="field">
+        <span id="artist-name">Artist</span>
+        <fieldset aria-labelledby="artist-name">
+          <label><input type="radio" name="artist" value="file"><span>File name</span></label>
+          <label><input type="radio" name="artist" value="folder"><span>File name or folder</span></label>
+        </fieldset>
+        <span class="note">The folder gives the artist of the songs that are not named "Artist - Title". Title screens change only when you rebuild the videos.</span>
+      </div>
+      <div class="field">
         <label for="encoder">Video encoder</label>
         <select id="encoder" name="encoder">
           <option value="auto">Automatic</option>
@@ -291,7 +299,7 @@ async function loadSongs() {
   $('results').hidden = !found;
   $('songs').replaceChildren(...data.songs.map(s => {
     const tr = el('tr', null, s.state), name = el('td'), last = el('td'), actions = el('div', null, 'actions');
-    name.append(el('div', s.title, 'title'), el('div', [s.artist, s.folder].filter(Boolean).join(', '), 'note'));
+    name.append(el('div', s.title, 'title'), el('div', [...new Set([s.artist, s.folder])].filter(Boolean).join(', '), 'note'));
     if (s.error) name.append(el('div', s.error, 'error'));
     else if (!s.lyrics) name.append(el('div', 'No lyrics in this file', 'note'));
     if (s.state === 'ready') {

@@ -73,7 +73,7 @@ class Service:
     def __init__(self, data):
         self.data = Path(data)
         self.data.mkdir(parents=True, exist_ok=True)
-        self.settings = {"library": "", "videos": str(conv.BASE / "Karaoke Videos"), "soundfont": "", "encoder": "auto", "guide": "low",
+        self.settings = {"library": "", "videos": str(conv.BASE / "Karaoke Videos"), "soundfont": "", "encoder": "auto", "guide": "low", "artist": "file",
                          "cpus": min(4, os.cpu_count() or 4)}
         self.settings.update({k: v for k, v in self._load("settings.json").items() if k in self.settings})
         self.songs = {}
@@ -143,14 +143,19 @@ class Service:
             if new["guide"] not in conv.GUIDE:
                 raise ValueError("Unknown level of the guide melody.")
             merged["guide"] = new["guide"]
+        if "artist" in new:
+            if new["artist"] not in ("file", "folder"):
+                raise ValueError("The artist comes from the file name or from the folder.")
+            merged["artist"] = new["artist"]
         if "cpus" in new:
             try:
                 merged["cpus"] = max(1, min(int(new["cpus"]), os.cpu_count() or 1))
             except (TypeError, ValueError):
                 raise ValueError("The CPU limit must be a number.") from None
+        rescan = changed & {"library", "videos"} or merged["artist"] != self.settings["artist"]
         self.settings = merged
         self._save("settings.json", merged)
-        if changed & {"library", "videos"}:
+        if rescan:
             self.scan()
 
     def browse(self, kind, current=""):
@@ -233,9 +238,11 @@ class Service:
                     parent = relative.parent.as_posix()
                     folder = unicodedata.normalize("NFC", "" if parent == "." else parent)
                     artist, title = conv.split_name(f)
+                    if not artist and folder and self.settings["artist"] == "folder":
+                        artist = conv.with_spaces(folder.rsplit("/", 1)[-1])
                     try:
                         song = Song(_short_hash(relative.as_posix()), f, conv.find_video(f, videos / relative.parent), folder, artist, title,
-                                    _plain(f"{artist} {title} {folder}"))
+                                    _plain(f"{artist} {title} {folder} {f.stem}"))
                     except UnicodeError:             # Windows allows names that are not valid text
                         skipped.append(ascii(relative.as_posix()))
                         continue
@@ -371,7 +378,7 @@ class Service:
             if urgent:
                 self._urgent.add(song_id)
             # The current conversion is enough, unless it is being stopped or would give the old result.
-            outdated = force and any(self._using.get(k) != self.settings[k] for k in ("soundfont", "guide", "encoder"))
+            outdated = force and any(self._using.get(k) != self.settings[k] for k in ("soundfont", "guide", "encoder", "artist"))
             if self._current != song_id or self._job.cancelled or outdated:
                 if song_id in self._queue:
                     if not urgent:
@@ -477,7 +484,7 @@ class Service:
                     raise RuntimeError(problems[0])
                 cpus = conv.limit_cpus(settings["cpus"])
                 encoder = conv.choose_encoder(settings["encoder"], self._encoder_works)
-                conv.convert(song.source, song.output, self.soundfont(), len(cpus), encoder, self._job, settings["guide"])
+                conv.convert(song.source, song.output, self.soundfont(), len(cpus), encoder, self._job, settings["guide"], song.artist)
                 seconds = time.monotonic() - self._started
                 if song.duration:
                     self._pace = seconds / song.duration

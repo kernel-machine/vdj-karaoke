@@ -90,6 +90,14 @@ class ConvertTest(unittest.TestCase):
             self.read(b"not midi at all")
         self.read(midi(WORDS)[:-20])              # truncated: still readable
 
+    def test_names(self):
+        for name, expected in (("Mina - Città vuota", ("Mina", "Città vuota")), ("Il-mio-canto-libero", ("", "Il mio canto libero")),
+                               ("Mina_-_Città_vuota", ("Mina", "Città vuota")), ("AC-DC - T.N.T.", ("AC-DC", "T.N.T.")), ("Mina - Il-cielo-in-una-stanza", ("Mina", "Il cielo in una stanza")),
+                               ("Jean-Michel Jarre - Oxygène 4", ("Jean-Michel Jarre", "Oxygène 4")), ("Papaveri e-o papere", ("", "Papaveri e-o papere")),
+                               ("7-e-40", ("", "7 e 40")), ("Coma_cose--Fiamme_Negli_Occhi", ("Coma cose", "Fiamme Negli Occhi")), ("Amara --Credo", ("Amara", "Credo")), ("Mariah-Carey--Without-you", ("Mariah Carey", "Without you")),
+                               ("Sei-come un-juke-box", ("", "Sei come un juke box")), ("Casetta -in-Canada", ("", "Casetta in Canada")), ("Mix--", ("", "Mix")), ("---", ("", "---")), ("___", ("", "___"))):
+            self.assertEqual(conv.split_name(name + ".mid"), expected)
+
     def test_same_name_different_type(self):
         with tempfile.TemporaryDirectory() as t:
             a, b = Path(t) / "Song.mid", Path(t) / "Song.kar"
@@ -238,8 +246,8 @@ class ServerBase(unittest.TestCase):
 
         self.order, self.slow = [], set()
 
-        def fake_convert(source, output, sf2, cpus, encoder, job, guide):
-            self.guide = guide
+        def fake_convert(source, output, sf2, cpus, encoder, job, guide, artist):
+            self.guide, self.artist = guide, artist
             self.order.append(source.stem)
             if source.stem in self.slow:
                 for _ in range(200):
@@ -469,6 +477,24 @@ class ServerTest(ServerBase):
         self.service.update_settings({"guide": "off"})
         self.service.request(song_id, force=True)
         self.assertEqual(self.service._queue, [song_id])
+
+    def test_the_folder_can_give_the_artist(self):
+        folder = self.library / "Italian" / "Lucio-Battisti"
+        folder.mkdir()
+        for f in (folder / "Il-mio-canto-libero.mid", folder / "Mogol - Emozioni.mid", self.library / "Loose.mid"):
+            f.write_bytes(midi(WORDS))
+        self.call("POST", "/api/rescan")
+        song_id = self.id("Il mio canto libero")
+        artist = lambda title: self.service.songs[self.id(title)].artist
+        self.assertEqual(artist("Il mio canto libero"), "")
+        self.assertEqual(self.call("POST", "/api/settings", {"artist": "other"})[0].status, 400)
+        self.assertEqual(self.call("POST", "/api/settings", {"artist": "folder"})[0].status, 200)
+        self.assertEqual([artist(t) for t in ("Il mio canto libero", "Emozioni", "Loose")], ["Lucio Battisti", "Mogol", ""])
+        self.assertEqual(self.id("Il mio canto libero"), song_id)
+        for words in ("lucio battisti", "lucio-battisti", "mio canto", "mio-canto"):
+            self.assertIn(song_id, [s.id for s in self.service.find(words)], words)
+        self.call("GET", "/api/vdj/stream/" + song_id)
+        self.assertEqual(self.artist, "Lucio Battisti")               # for the title screen
 
     def test_bad_file_names_are_skipped(self):
         try:

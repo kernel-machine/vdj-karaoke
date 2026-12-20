@@ -581,11 +581,23 @@ def _render_video(job, duration, cpus, encoder):
     return parts
 
 
+def with_spaces(name, hyphens=1):
+    """'Il-mio-canto-libero' with spaces. Hyphens stay if they are fewer than 'hyphens' or than the spaces: 'Jean-Michel Jarre'."""
+    plain = " ".join(name.replace("_", " ").split())
+    if plain.count("-") >= max(hyphens, plain.count(" ") + 1):
+        plain = " ".join(plain.replace("-", " ").split())
+    return plain or name
+
+
 def split_name(path):
-    """Artist and title from an 'Artist - Title' file name."""
+    """Artist and title from an 'Artist - Title' or 'Artist--Title' file name."""
     name = unicodedata.normalize("NFC", Path(path).stem)
-    artist, separator, title = name.partition(" - ")
-    return (artist.strip(), title.strip()) if separator else ("", name)
+    parts = re.fullmatch(r"(.*?\w.*?)(\s+-\s+|\s*--+\s*)(.*\w.*)", name.replace("_", " "))
+    if not parts:
+        return "", with_spaces(name)
+    # Around ' - ' one hyphen may belong to the name, as in 'AC-DC - Thunderstruck'. Who writes '--' uses them as spaces.
+    hyphens = 1 if "--" in parts[2] else 2
+    return with_spaces(parts[1], hyphens), with_spaces(parts[3], hyphens)
 
 
 def video_name(source):
@@ -652,11 +664,13 @@ def _publish(job, partial, output, source_time):
             time.sleep(0.25)
 
 
-def convert(source, output, sf2, cpus, encoder="cpu", job=None, guide="low"):
+def convert(source, output, sf2, cpus, encoder="cpu", job=None, guide="low", artist=""):
+    """'artist' is used when the file name does not tell it."""
     job = job or Job()
     source_time = source.stat().st_mtime_ns
     song = read_song(source)
-    artist, title = split_name(source)
+    named, title = split_name(source)
+    artist = named or artist
     output.parent.mkdir(parents=True, exist_ok=True)
     partial = output.with_name(output.stem + ".partial.mp4")
     with tempfile.TemporaryDirectory(prefix="karaoke-", ignore_cleanup_errors=True) as t:
