@@ -1,0 +1,13 @@
+__pycache__/
+data/
+tools/
+plugin/build/
+Karaoke Videos/
+Basi Karaoke/
+*.sf2
+*.sf3
+*.mid
+*.midi
+*.kar
+*.mp4
+Dance Hits*.txt
