@@ -10,7 +10,7 @@ Requires Windows and Python 3.12 or later. There are no Python packages to insta
    `start.bat` downloads them too. If Windows blocks the script: `powershell -ExecutionPolicy Bypass -File setup.ps1`
 2. Run `start.bat`, or `python server.py` to keep the service in the window.
 
-An ffmpeg or FluidSynth already on `PATH` is used as it is. A SoundFont in the project folder comes before the basic one,
+A FluidSynth already on `PATH` is used as it is; an ffmpeg only if it has the features that a conversion needs. A SoundFont in the project folder comes before the basic one,
 and the one chosen in the control panel comes before both.
 
 ## Build the plugin

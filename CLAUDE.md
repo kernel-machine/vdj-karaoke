@@ -51,7 +51,8 @@ videos. It is meant for public release.
 - The plugin needs the Microsoft C++ ABI: MinGW lays out the SDK's virtual destructor differently.
 - `get_tools.py` pins the SHA-256 of ffmpeg, FluidSynth and the basic SoundFont, MuseScore General (MIT).
   GeneralUser GS was left out: its author asks not to link to the file directly. They are downloaded from their publishers, not
-  redistributed; an ffmpeg already on PATH is used as it is.
+  redistributed; an ffmpeg already on PATH is used only if it has what a conversion needs
+  (`FFMPEG_NEEDS`): other programs leave old or reduced ones there.
 - ffmpeg's default AAC coder took longer than the whole video; `-aac_coder fast` fixed it.
 - Quick Sync saved little CPU on an i7-13700H (7-20%, against 36-56% with NVENC).
 - Drawing text on the GPU with libplacebo was not clearly faster than libass on the CPU.

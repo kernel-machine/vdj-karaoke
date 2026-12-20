@@ -38,6 +38,7 @@ PANEL = f"http://{HOST}:{PORT}/"
 USUAL_LENGTH = 210               # seconds, for a song that has not been read yet
 START_WAIT = 20               # seconds allowed to start or stop the service
 DECK_WAIT = 55                # seconds a deck waits for a conversion; the plugin gives up after 65
+STOP_WAIT = 12                # seconds for the work in progress to stop in an orderly way
 RESCAN_AFTER = 60             # seconds before browsing from VirtualDJ triggers a new scan
 WEB = conv.BASE / "web"
 PLUGIN = conv.BASE / "plugin" / "build" / "VDJ Karaoke.dll"
@@ -83,6 +84,8 @@ class Service:
         self._probed = threading.Event()
         self._downloads = {}              # what to say about each missing tool
         self._scan_lock = threading.Lock()
+        self._scans = 0
+        self._read_lock = threading.Lock()
         self._browse_lock = threading.Lock()
         self._ours = {}                   # video path: (time and size, made by this program), to read each file once
         self._dialog = None               # the process that shows the "Browse" window
@@ -91,8 +94,10 @@ class Service:
         self._queue = []                  # song ids; urgent ones always come first
         self._urgent = set()
         self._force = set()
+        self._watched = collections.Counter()      # decks that are receiving each song
         self._current = None
         self._job = None
+        self._using = {}                  # the settings of the current conversion
         self._started = 0.0
         self._pace = 0.07                 # seconds of conversion for each second of music, from the last one
         self.failed = {}
@@ -122,11 +127,13 @@ class Service:
         for key in ("library", "videos", "soundfont"):
             if key in new:
                 merged[key] = str(new[key]).strip().strip('"')
-        if merged["library"] and not Path(merged["library"]).is_dir():
+        # A path that stays the same may be on a drive that is not connected now.
+        changed = {k for k in ("library", "videos", "soundfont") if merged[k] != self.settings[k]}
+        if "library" in changed and merged["library"] and not Path(merged["library"]).is_dir():
             raise ValueError("The song folder does not exist.")
-        if not merged["videos"] or not Path(merged["videos"]).is_absolute():
+        if "videos" in changed and not (merged["videos"] and Path(merged["videos"]).is_absolute()):
             raise ValueError("Enter the full path of the video folder.")
-        if merged["soundfont"] and not (Path(merged["soundfont"]).is_file() and Path(merged["soundfont"]).suffix.lower() in (".sf2", ".sf3")):
+        if "soundfont" in changed and merged["soundfont"] and not (Path(merged["soundfont"]).is_file() and Path(merged["soundfont"]).suffix.lower() in (".sf2", ".sf3")):
             raise ValueError("The SoundFont must be an existing .sf2 or .sf3 file.")
         if "encoder" in new:
             if new["encoder"] not in ("auto", *conv.ENCODERS):
@@ -141,10 +148,9 @@ class Service:
                 merged["cpus"] = max(1, min(int(new["cpus"]), os.cpu_count() or 1))
             except (TypeError, ValueError):
                 raise ValueError("The CPU limit must be a number.") from None
-        rescan = any(merged[k] != self.settings[k] for k in ("library", "videos"))
         self.settings = merged
         self._save("settings.json", merged)
-        if rescan:
+        if changed & {"library", "videos"}:
             self.scan()
 
     def browse(self, kind, current=""):
@@ -188,6 +194,7 @@ class Service:
 
     def _prepare_tools(self):
         """Download what this computer does not have yet. The encoders can be tried once ffmpeg is there."""
+        get_tools.clean()
         if os.name == "nt":
             self._downloads = {name: f"Next download: {tool.label}." for name, tool in get_tools.TOOLS.items()}
         self._get_tool("ffmpeg")
@@ -216,7 +223,7 @@ class Service:
 
     def scan(self):
         with self._scan_lock:
-            songs = {}
+            songs, skipped = {}, []
             library = self.settings["library"]
             if library and Path(library).is_dir():
                 root, videos = Path(library), Path(self.settings["videos"])
@@ -226,8 +233,12 @@ class Service:
                     parent = relative.parent.as_posix()
                     folder = unicodedata.normalize("NFC", "" if parent == "." else parent)
                     artist, title = conv.split_name(f)
-                    song = Song(_short_hash(relative.as_posix()), f, videos / relative.parent / conv.video_name(f), folder, artist, title,
-                                _plain(f"{artist} {title} {folder}"))
+                    try:
+                        song = Song(_short_hash(relative.as_posix()), f, conv.find_video(f, videos / relative.parent), folder, artist, title,
+                                    _plain(f"{artist} {title} {folder}"))
+                    except UnicodeError:             # Windows allows names that are not valid text
+                        skipped.append(ascii(relative.as_posix()))
+                        continue
                     known = self.songs.get(song.id)
                     if known:
                         song.duration, song.lyrics, song.error, song.known = known.duration, known.lyrics, known.error, known.known
@@ -235,15 +246,23 @@ class Service:
             self.songs = songs
             self.scanned_at = time.monotonic()
             self.revision += 1
+            self._scans += 1
+            scan = self._scans
         log.info("library: %d songs", len(songs))
-        self._spawn(self._read_details)
+        if skipped:
+            log.warning("skipped %d files whose names are not valid text, such as %s: rename them", len(skipped), skipped[0])
+        self._spawn(lambda: self._read_details(scan))
 
-    def _read_details(self):
+    def _read_details(self, scan):
         """Read length and lyrics of every song in the background, reusing what is already known."""
-        cache, changed = self._load("index.json"), False
+        with self._read_lock:            # one at a time; a newer scan takes over from where this one is
+            self._read_songs(scan)
+
+    def _read_songs(self, scan):
+        cache, changed = self._load("index.json"), 0
         for song in list(self.songs.values()):
-            if self._stopping:
-                return
+            if self._stopping or scan != self._scans:
+                break
             try:
                 stat = song.source.stat()
                 stamp = [stat.st_mtime_ns, stat.st_size]
@@ -251,11 +270,13 @@ class Service:
                 if not entry or entry["stamp"] != stamp:
                     parsed = conv.read_song(song.source)
                     entry = cache[song.id] = {"stamp": stamp, "duration": round(parsed.duration, 1), "lyrics": bool(parsed.lines), "error": ""}
-                    changed = True
+                    changed += 1
+                    if changed % 500 == 0:
+                        self._save("index.json", cache)
                     time.sleep(0.005)     # stay out of the way while music is playing
             except Exception as e:
                 entry = cache[song.id] = {"stamp": [0, 0], "duration": 0, "lyrics": False, "error": f"Unreadable file: {e}"}
-                changed = True
+                changed += 1
             song.duration, song.lyrics, song.error, song.known = entry["duration"], entry["lyrics"], entry["error"], True
         if changed:
             self._save("index.json", cache)
@@ -349,21 +370,54 @@ class Service:
                 self._force.add(song_id)
             if urgent:
                 self._urgent.add(song_id)
-            if self._current != song_id:
+            # The current conversion is enough, unless it is being stopped or would give the old result.
+            outdated = force and any(self._using.get(k) != self.settings[k] for k in ("soundfont", "guide", "encoder"))
+            if self._current != song_id or self._job.cancelled or outdated:
                 if song_id in self._queue:
                     if not urgent:
                         return
                     self._queue.remove(song_id)
                 if urgent:
-                    self._queue.insert(sum(i in self._urgent for i in self._queue), song_id)
-                    if self._current and self._current not in self._urgent:
-                        # Pause the batch: its song starts again once the deck has been served.
-                        self._queue.insert(sum(i in self._urgent for i in self._queue), self._current)
-                        self._job.cancel()
+                    self._put_first(song_id)
+                    self._give_way()
                 else:
                     self._queue.append(song_id)
             self.revision += 1
             self._changed.notify_all()
+
+    def _put_first(self, song_id):
+        """Queue a song before the batch, but after the decks that were already waiting."""
+        self._queue.insert(sum(i in self._urgent for i in self._queue), song_id)
+
+    def _give_way(self):
+        """Pause the current song if only other ones are awaited by a deck: it starts again after them."""
+        if self._current and self._current not in self._urgent and not self._job.cancelled and any(i in self._urgent for i in self._queue):
+            if self._current not in self._queue:
+                self._put_first(self._current)
+            self._job.cancel()
+
+    def watch(self, song_id):
+        """A deck starts to receive this song."""
+        with self._changed:
+            self._watched[song_id] += 1
+            waiting = song_id not in self._urgent and (song_id == self._current or song_id in self._queue)
+        if waiting:                              # another deck had given up on it
+            self.request(song_id, urgent=True)
+
+    def unwatch(self, song_id, gave_up):
+        """It received the song or gave up, for example because another song was loaded."""
+        with self._changed:
+            self._watched[song_id] -= 1
+            if self._watched[song_id] > 0:
+                return
+            del self._watched[song_id]
+            if gave_up and song_id in self._urgent:
+                self._urgent.discard(song_id)
+                if song_id in self._queue:
+                    self._queue.remove(song_id)
+                    self._put_first(song_id)
+                self._give_way()
+                self.revision += 1
 
     def wait(self, song_id, timeout):
         """Wait for a requested conversion. Return False if it is still going on."""
@@ -414,13 +468,13 @@ class Service:
                     self._changed.notify_all()
                     continue
                 self._current, self._job, self._started = song_id, conv.Job(), time.monotonic()
+                self._using = settings = dict(self.settings)
                 self.revision += 1
             error = None
             try:
                 problems = self.problems()
                 if problems:
                     raise RuntimeError(problems[0])
-                settings = dict(self.settings)
                 cpus = conv.limit_cpus(settings["cpus"])
                 encoder = conv.choose_encoder(settings["encoder"], self._encoder_works)
                 conv.convert(song.source, song.output, self.soundfont(), len(cpus), encoder, self._job, settings["guide"])
@@ -474,8 +528,12 @@ class Service:
         dialog = self._dialog
         if dialog:
             dialog.kill()
-        if self._threads:
-            self._threads[0].join(10)
+        # The conversion and the download remove their temporary files, and the index of the songs is saved.
+        deadline = time.monotonic() + STOP_WAIT
+        for thread in self._threads[:2]:
+            thread.join(max(0, deadline - time.monotonic()))
+        if self._read_lock.acquire(timeout=max(0, deadline - time.monotonic())):
+            self._read_lock.release()
 
     def describe(self, song):
         if song.id == self._current:
@@ -577,11 +635,18 @@ def make_handler(service, shutdown=lambda: None):
             self.end_headers()
             if self.command == "HEAD":
                 return
+            gave_up = False
+            service.watch(s.id)
             try:
                 live.send(self.wfile.write, s.duration, lambda: service.progress(s.id), s.output)
+            except (ConnectionError, TimeoutError):
+                gave_up = True
+                raise
             except (RuntimeError, ValueError) as e:
                 log.warning("%s was not delivered to the deck: %s", s.source.stem, e)
                 self.close_connection = True          # the file is incomplete, so the player reports an error
+            finally:
+                service.unwatch(s.id, gave_up)
 
         def _media(self, s):
             try:
@@ -603,23 +668,18 @@ def make_handler(service, shutdown=lambda: None):
                         self.send_header("Content-Length", "0")
                         self.end_headers()
                         return
-                self.send_response(status)
-                self.send_header("Content-Type", "video/mp4")
-                self.send_header("Accept-Ranges", "bytes")
-                self.send_header("Content-Length", str(last - first + 1))
-                if status == 206:
-                    self.send_header("Content-Range", f"bytes {first}-{last}/{size}")
-                self.end_headers()
-                if self.command == "HEAD":
-                    return
                 f.seek(first)
-                left = last - first + 1
-                while left > 0:
-                    block = f.read(min(left, 256 * 1024))
-                    if not block:
-                        break
-                    self.wfile.write(block)
-                    left -= len(block)
+                data = memoryview(f.read(last - first + 1) if self.command != "HEAD" else b"")
+            # The file is closed now: a paused player must not keep the video from being rebuilt.
+            self.send_response(status)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(last - first + 1))
+            if status == 206:
+                self.send_header("Content-Range", f"bytes {first}-{last}/{size}")
+            self.end_headers()
+            for start in range(0, len(data), 256 * 1024):
+                self.wfile.write(data[start:start + 256 * 1024])
 
         def _handle(self, action):
             try:
@@ -671,6 +731,8 @@ def make_handler(service, shutdown=lambda: None):
                     self._send(tracks(service.find(query.get("q", ""))[:200]))
                 case ["api", "vdj", "stream", song_id]:
                     s = song(song_id)
+                    if conv.is_ready(s.source, s.output):         # also while it waits to be rebuilt
+                        return self._send(media_url(s))
                     # After a failure, or without the length, wait for the result: then VirtualDJ can show the reason.
                     service.read_now([s])
                     in_sight = s.duration and s.id not in service.failed and not service.problems()

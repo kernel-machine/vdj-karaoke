@@ -33,10 +33,12 @@ W, H, FPS = 1280, 720, 30
 TAIL = 2.0            # seconds kept after the last event for the reverb to fade
 LONG_GAP = 6.0        # lyrics disappear during longer gaps and return with a countdown
 LEAD_IN = 4.0         # how early lyrics reappear after a long gap
+MAX_LENGTH = 3600     # seconds; one damaged time value can ask for a video of many hours
 LOUDNESS = -14.0      # integrated loudness (LUFS), the same for every song
 # Lower priority: converting must not take CPU time away from VirtualDJ.
 PROCESS_FLAGS = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
 TOOL_TIMEOUT = 900       # seconds before a stuck tool is stopped
+REPLACE_TIMEOUT = 10     # seconds to wait for a player to close the video that is being rebuilt
 ENCODERS = {
     "nvenc": ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "23"],
     "quicksync": ["-c:v", "h264_qsv", "-global_quality", "23"],
@@ -244,7 +246,10 @@ def read_song(path):
         melody = {}
 
     guide = _find_guide(starts, raw_lines, clock)
-    song = Song(clock(last_tick) + TAIL, guide=guide, others={position for _, _, position in starts} - guide)
+    duration = clock(last_tick) + TAIL
+    if duration > MAX_LENGTH:
+        raise ValueError(f"it would last {duration / 60:.0f} minutes, so the file is probably damaged")
+    song = Song(duration, guide=guide, others={position for _, _, position in starts} - guide)
     for r in raw_lines:
         line = []
         for i, (t, text) in enumerate(r):
@@ -460,10 +465,30 @@ class Job:
                 process.kill()
 
 
+# What ffmpeg must say about itself: other programs may have put an old or reduced one on PATH.
+FFMPEG_NEEDS = {"filter=ass": "Filter ass", "filter=gradients": "seed", "filter=amix": "normalize", "encoder=libx264": "Encoder libx264"}
+
+
+def _complete_ffmpeg(path):
+    """Does this ffmpeg have everything that a conversion uses?"""
+    try:
+        return all(text in subprocess.run([path, "-hide_banner", "-h", topic], stdin=subprocess.DEVNULL, capture_output=True, timeout=10,
+                                          creationflags=PROCESS_FLAGS).stdout.decode("utf-8", "replace") for topic, text in FFMPEG_NEEDS.items())
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 @functools.lru_cache(maxsize=None)
 def find_tool(name):
     """Path of an external tool: the copy in tools/ first, then PATH."""
-    return next((BASE / "tools").glob(f"**/{name}.exe"), None) or shutil.which(name)
+    ours = next((BASE / "tools").glob(f"**/{name}.exe"), None)
+    if ours:
+        return ours
+    found = shutil.which(name)
+    if found and name == "ffmpeg" and not _complete_ffmpeg(found):
+        log.warning("%s is too old or lacks some features: not used", found)
+        return None
+    return found
 
 
 def find_soundfont():
@@ -484,6 +509,8 @@ def _synthesize(job, name, sf2, cpus):
 
 def _render_audio(job, source, song, sf2, cpus, guide):
     data = source.read_bytes()
+    if not song.others:
+        guide = "normal"                         # the melody is all there is
     (job.folder / "a.mid").write_bytes(silence(data, () if guide == "normal" else song.guide))
     level = _synthesize(job, "a", sf2, cpus)
     if level <= -60:
@@ -567,6 +594,19 @@ def video_name(source):
     return unicodedata.normalize("NFC", source.stem) + (f" ({source.suffix[1:].lower()})" if twins else "") + ".mp4"
 
 
+def find_video(source, folder):
+    """Where the video of this song is, or will be."""
+    output = folder / video_name(source)
+    plain = folder / (unicodedata.normalize("NFC", source.stem) + ".mp4")
+    # It was converted before another song with the same name arrived: the video keeps its song.
+    if output != plain and not output.exists() and is_ours(plain, source.name):
+        try:
+            plain.rename(output)
+        except OSError:
+            pass                                 # in use: next time
+    return output
+
+
 def is_ready(source, output):
     try:
         return output.stat().st_mtime >= source.stat().st_mtime
@@ -574,14 +614,19 @@ def is_ready(source, output):
         return False
 
 
-def is_ours(video):
-    """Was this MP4 made by this program? The mark is in its 'moov' box, which holds the tags."""
+def _mark(source_name):
+    return f'{MARK} from "{source_name}"'
+
+
+def is_ours(video, source_name=None):
+    """Was this MP4 made by this program (and from this file)? The mark is in its 'moov' box, which holds the tags."""
+    mark = _mark(source_name) if source_name else MARK
     try:
         with open(video, "rb") as f:
             while len(head := f.read(8)) == 8:
                 size, kind = struct.unpack(">I4s", head)
                 if kind == b"moov":
-                    return MARK.encode() in f.read(size - 8)
+                    return mark.encode("utf-8", "replace") in f.read(size - 8)
                 if size < 8:                     # 64-bit or open-ended box: we never write one before 'moov'
                     return False
                 f.seek(size - 8, 1)
@@ -590,8 +635,26 @@ def is_ours(video):
     return False
 
 
+def _publish(job, partial, output, source_time):
+    """Put the finished video in its place: it only appears once it is complete."""
+    # is_ready() compares the dates, and that of the song may be in the future. Some drives round to 2 seconds.
+    if source_time > partial.stat().st_mtime_ns:
+        os.utime(partial, ns=(source_time + 2 * 10**9,) * 2)
+    deadline = time.monotonic() + REPLACE_TIMEOUT
+    while True:
+        try:
+            return os.replace(partial, output)
+        except PermissionError:                  # Windows does not replace a file that is open
+            if job.cancelled:
+                raise Cancelled() from None
+            if time.monotonic() > deadline:
+                raise RuntimeError("the old video is in use. Close the program that is playing it, then rebuild it") from None
+            time.sleep(0.25)
+
+
 def convert(source, output, sf2, cpus, encoder="cpu", job=None, guide="low"):
     job = job or Job()
+    source_time = source.stat().st_mtime_ns
     song = read_song(source)
     artist, title = split_name(source)
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -607,9 +670,9 @@ def convert(source, output, sf2, cpus, encoder="cpu", job=None, guide="low"):
         (job.folder / "l.txt").write_text("".join(f"file v{i}.mp4\n" for i in range(parts)))
         try:
             job.run(["ffmpeg", "-v", "error", "-y", "-f", "concat", "-i", "l.txt", "-i", "a.m4a", "-map", "0:v", "-map", "1:a",
-                     "-c", "copy", "-metadata", f"title={title}", "-metadata", f"artist={artist}", "-metadata", f"comment={MARK}",
+                     "-c", "copy", "-metadata", f"title={title}", "-metadata", f"artist={artist}", "-metadata", f"comment={_mark(source.name)}",
                      "-movflags", "+faststart", partial])
-            os.replace(partial, output)                  # the video only appears once it is complete
+            _publish(job, partial, output, source_time)
         finally:
             partial.unlink(missing_ok=True)
     return song
@@ -646,7 +709,7 @@ def main():
     log.info("video encoder: %s", encoder)
     errors = 0
     for f, folder in songs:
-        output = folder / video_name(f)
+        output = find_video(f, folder)
         if is_ready(f, output) and not args.force:
             log.info("ready       %s", f.name)
             continue

@@ -34,6 +34,13 @@ TOOLS = {
 PROGRAMS = ("ffmpeg", "fluidsynth")
 
 
+def clean(base=conv.BASE):
+    """Remove what a download left behind when the computer or the service stopped in the middle of it."""
+    for name in TOOLS:
+        for folder in Path(base).glob(f".{name}-*"):
+            shutil.rmtree(folder, ignore_errors=True)
+
+
 def download(name, base=conv.BASE, progress=lambda percent: None, stopping=lambda: False):
     """Raise OSError or ValueError if it fails; nothing is left in tools/ in that case."""
     tool, base = TOOLS[name], Path(base)

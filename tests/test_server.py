@@ -2,6 +2,7 @@
 import hashlib
 import http.client
 import json
+import os
 import socket
 import struct
 import sys
@@ -27,6 +28,11 @@ def midi(words, kind=5, tempo=500000):
         track += b"\x00\xff" + bytes([kind, len(data)]) + data + b"\x00\x90\x3c\x64" + b"\x83\x60\x80\x3c\x00"
     track += b"\x00\xff\x2f\x00"
     return b"MThd" + struct.pack(">IHHH", 6, 0, 1, 480) + b"MTrk" + struct.pack(">I", len(track)) + track
+
+
+def box(kind, data):
+    """Part of an MP4 file."""
+    return struct.pack(">I", len(data) + 8) + kind + data
 
 
 WORDS = ["All rights reserved\r"] + [w for n in range(6) for w in (f"cit", f"tà{n} ", "bella\r")]
@@ -92,6 +98,40 @@ class ConvertTest(unittest.TestCase):
             b.touch()
             self.assertNotEqual(conv.video_name(a), conv.video_name(b))
 
+    def test_damaged_length_is_refused(self):
+        data = midi(WORDS)
+        with self.assertRaisesRegex(ValueError, "damaged"):
+            self.read(data[:-4] + b"\xff\xff\xff\x7f\xff\x2f\x00")         # the end is 77 hours later
+
+    def test_a_song_with_only_the_melody_is_heard(self):
+        with tempfile.TemporaryDirectory() as t:
+            source, job, sounding = Path(t) / "a.mid", mock.Mock(folder=Path(t)), []
+            source.write_bytes(midi(["la "] * 40))
+            song = conv.read_song(source)
+            self.assertEqual((len(song.guide), len(song.others)), (40, 0))
+
+            def synthesize(job, name, sf2, cpus):
+                sounding.append(len(conv._read_events((job.folder / f"{name}.mid").read_bytes())[4]))
+                return -20
+
+            with mock.patch.object(conv, "_synthesize", synthesize):
+                for guide in conv.GUIDE:
+                    conv._render_audio(job, source, song, "a.sf2", 1, guide)
+            self.assertEqual(sounding, [40] * 3)
+
+    def test_an_incomplete_ffmpeg_is_not_used(self):
+        for said, usable in ((" ".join(conv.FFMPEG_NEEDS.values()), True), ("Unknown filter 'ass'.", False)):
+            with tempfile.TemporaryDirectory() as t, mock.patch.object(conv, "BASE", Path(t)), mock.patch.object(conv.shutil, "which", lambda name: "x.exe"), \
+                    mock.patch.object(conv.subprocess, "run", return_value=mock.Mock(stdout=said.encode())):
+                conv.find_tool.cache_clear()
+                self.addCleanup(conv.find_tool.cache_clear)
+                if usable:
+                    self.assertEqual(conv.find_tool("ffmpeg"), "x.exe")
+                else:
+                    with self.assertLogs(conv.log, "WARNING"):
+                        self.assertIsNone(conv.find_tool("ffmpeg"))
+                    self.assertEqual(conv.find_tool("fluidsynth"), "x.exe")
+
     def test_cancel_stops_a_running_tool(self):
         job = conv.Job()
         threading.Timer(0.5, job.cancel).start()
@@ -99,6 +139,59 @@ class ConvertTest(unittest.TestCase):
         with self.assertRaises(conv.Cancelled):
             job.run([sys.executable, "-c", "import time; time.sleep(30)"])
         self.assertLess(time.monotonic() - started, 10)
+
+
+class VideoFileTest(unittest.TestCase):
+    """convert() with the real steps around the rendering, which is replaced."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.folder = Path(temp.name)
+        self.source = self.folder / "Song.mid"
+        self.source.write_bytes(midi(WORDS))
+
+        def run(job, cmd):                                            # only the last step: it writes the finished video
+            tags = " ".join(str(x) for x in cmd).encode()
+            Path(cmd[-1]).write_bytes(box(b"ftyp", b"isom") + box(b"moov", tags) + box(b"mdat", b"x"))
+
+        for target, name, value in ((conv, "_render_background", lambda job: None), (conv, "_render_audio", lambda *a: None),
+                                    (conv, "_render_video", lambda *a: 1), (conv.Job, "run", run), (conv, "REPLACE_TIMEOUT", 0.6)):
+            patch = mock.patch.object(target, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def convert(self):
+        output = conv.find_video(self.source, self.folder)
+        conv.convert(self.source, output, None, 1)
+        return output
+
+    def test_a_song_dated_in_the_future_becomes_ready(self):
+        future = time.time() + 10 * 365 * 86400
+        os.utime(self.source, (future, future))
+        self.assertTrue(conv.is_ready(self.source, self.convert()))
+
+    def test_a_video_in_use_is_replaced_later_or_explained(self):
+        output = self.convert()
+        f = open(output, "rb")
+        self.addCleanup(f.close)
+        if os.name == "nt":
+            with self.assertRaisesRegex(RuntimeError, "in use"):
+                self.convert()
+            self.assertTrue(output.exists())
+            self.assertEqual(list(self.folder.glob("*.partial.mp4")), [])
+        threading.Timer(0.3, f.close).start()
+        self.convert()
+
+    def test_a_video_follows_its_song_when_a_twin_arrives(self):
+        old, twin = self.convert(), self.source.with_suffix(".kar")
+        self.assertEqual(old.name, "Song.mp4")
+        twin.write_bytes(midi(WORDS))
+        self.assertFalse(conv.find_video(twin, self.folder).exists())      # it is not the video of this one
+        self.assertTrue(old.exists())
+        new = conv.find_video(self.source, self.folder)
+        self.assertEqual((new.name, new.exists(), old.exists()), ("Song (mid).mp4", True, False))
+        self.assertTrue(conv.is_ready(self.source, new))
 
 
 class StoppableServer(server.Server):
@@ -243,9 +336,6 @@ class ServerTest(ServerBase):
         self.assertEqual(self.order, ["Abba - Waterloo"])       # converted only once
 
     def test_a_deck_sees_the_progress(self):
-        def box(kind, data):
-            return struct.pack(">I", len(data) + 8) + kind + data
-
         def video(position):
             index = box(b"stco", struct.pack(">III", 0, 1, position))
             return box(b"moov", box(b"trak", box(b"mdia", box(b"minf", box(b"stbl", index))))) + box(b"mdat", b"music and words")
@@ -304,6 +394,127 @@ class ServerTest(ServerBase):
         self.assertEqual(self.order[2:], ["Abba - Waterloo", "Mina - Città vuota"])
         self.assertEqual({s["state"] for s in json.loads(self.call("GET", "/api/songs")[1])["songs"]}, {"ready"})
 
+    def start_slow(self, title, deck=False):
+        """Start a conversion that lasts until it is stopped. Return the song's id and, for a deck, its open connection."""
+        song = self.service.songs[self.id(title)]
+        self.slow.add(song.source.stem)
+        if not deck:
+            self.service.request(song.id)
+        else:
+            path = "/" + self.call("GET", "/api/vdj/stream/" + song.id)[1].decode().split("/", 3)[3]
+            self.assertTrue(path.startswith("/live/"))
+            deck = socket.create_connection(self.http.server_address)
+            self.addCleanup(deck.close)
+            deck.sendall(f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".encode())
+            deck.recv(100)
+        self.wait_until(lambda: song.source.stem in self.order)
+        return song.id, deck
+
+    def wait_until(self, condition):
+        deadline = time.monotonic() + 10
+        while not condition():
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.01)
+
+    def test_a_ready_video_plays_while_it_waits_to_be_rebuilt(self):
+        ready = self.id("Innuendo")
+        self.call("GET", "/api/vdj/stream/" + ready)
+        self.start_slow("Waterloo")
+        self.service.request(ready, force=True)
+        self.assertIn(b"/media/", self.call("GET", "/api/vdj/stream/" + ready)[1])
+        self.assertIn(ready, self.service._queue)                 # still to be rebuilt
+
+    def test_an_abandoned_song_gives_way(self):
+        abandoned, deck = self.start_slow("Waterloo", deck=True)
+        self.slow.add("Queen - Innuendo")
+        wanted = self.id("Innuendo")
+        self.assertIn(b"/live/", self.call("GET", "/api/vdj/stream/" + wanted)[1])
+        self.assertEqual(self.service._current, abandoned)        # a deck is still waiting for it
+        deck.close()
+        self.wait_until(lambda: self.service._current == wanted)
+        self.assertEqual(self.service._queue, [abandoned])
+        self.assertEqual(self.service._urgent, {wanted})
+
+    def test_a_song_wanted_by_two_decks_keeps_its_place(self):
+        song_id, first = self.start_slow("Waterloo", deck=True)
+        second = self.start_slow("Waterloo", deck=True)[1]
+        self.wait_until(lambda: self.service._watched[song_id] == 2)
+        first.close()
+        self.wait_until(lambda: self.service._watched[song_id] == 1)
+        self.assertIn(song_id, self.service._urgent)
+        second.close()
+        self.wait_until(lambda: song_id not in self.service._urgent)
+        self.assertEqual(self.service._current, song_id)          # nobody else is waiting: it goes on
+
+    def test_two_decks_pause_the_batch_once(self):
+        paused = self.start_slow("Waterloo")[0]
+        with self.service._changed:                               # both before the batch has stopped
+            self.service.request(self.id("Innuendo"), urgent=True)
+            self.service.request(self.id("Città vuota"), urgent=True)
+            self.assertEqual(self.service._queue, [self.id("Innuendo"), self.id("Città vuota"), paused])
+
+    def test_convert_right_after_stop(self):
+        song_id = self.start_slow("Waterloo")[0]
+        with self.service._changed:                               # the conversion has no time to stop in between
+            self.service.cancel(song_id)
+            self.slow.clear()
+            self.service.request(song_id)
+        self.assertTrue(self.service.wait(song_id, 10))
+        self.assertEqual(self.service.describe(self.service.songs[song_id])["state"], "ready")
+
+    def test_rebuild_during_a_conversion(self):
+        song_id = self.start_slow("Waterloo")[0]
+        self.service.request(song_id, force=True)
+        self.assertEqual(self.service._queue, [])                 # the one in progress gives the same result
+        self.service.update_settings({"guide": "off"})
+        self.service.request(song_id, force=True)
+        self.assertEqual(self.service._queue, [song_id])
+
+    def test_bad_file_names_are_skipped(self):
+        try:
+            (self.library / "Bad\ud83d.mid").write_bytes(midi(WORDS))
+        except (OSError, UnicodeError):
+            self.skipTest("this system does not allow such names")
+        self.addCleanup(os.remove, self.library / "Bad\ud83d.mid")
+        with self.assertLogs(server.log, "WARNING") as logs:
+            self.assertEqual(self.call("POST", "/api/rescan")[0].status, 200)
+        self.assertIn("skipped 1 file", logs.output[0])
+        self.assertEqual(len(self.service.songs), 3)
+
+    def test_one_reader_at_a_time_and_nothing_is_read_twice(self):
+        with self.service._read_lock:
+            pass                                                  # the first scan has been read
+        for i in range(30):
+            (self.library / f"New {i:02}.mid").write_bytes(midi(WORDS))
+        real, read, active, most = conv.read_song, [], [], []
+
+        def slow(source):
+            active.append(1)
+            most.append(len(active))
+            time.sleep(0.02)
+            read.append(source.name)
+            active.pop()
+            return real(source)
+
+        with mock.patch.object(conv, "read_song", slow):
+            for _ in range(4):
+                self.service.scan()
+                time.sleep(0.1)
+            self.wait_until(lambda: all(s.known for s in self.service.songs.values()))
+        self.assertEqual((max(most), len(read)), (1, 30))
+
+    def test_the_index_is_kept_when_the_service_stops(self):
+        with self.service._read_lock:
+            pass
+        for i in range(40):
+            (self.library / f"New {i:02}.mid").write_bytes(midi(WORDS))
+        real = conv.read_song
+        with mock.patch.object(conv, "read_song", lambda source: (time.sleep(0.02), real(source))[1]):
+            self.service.scan()
+            time.sleep(0.2)
+            self.service.stop()
+        self.assertTrue(3 < len(self.service._load("index.json")) < 43)
+
     def test_cancel_and_failure(self):
         self.slow.add("Abba - Waterloo")
         self.call("POST", "/api/prepare")
@@ -324,9 +535,6 @@ class ServerTest(ServerBase):
         self.assertEqual(self.call("GET", "/../server.py")[0].status, 404)
 
     def test_only_our_videos_are_deleted(self):
-        def box(kind, data):
-            return struct.pack(">I", len(data) + 8) + kind + data
-
         root = Path(self.service.settings["videos"])
         ours = box(b"ftyp", b"isom") + box(b"moov", b"tags " + conv.MARK.encode()) + box(b"mdat", b"x" * 50)
         files = {"Italian/Mina - Città vuota.mp4": ours, "Old folder/gone.mp4": ours, "Playing.mp4": ours,
@@ -393,6 +601,26 @@ class ServerTest(ServerBase):
         again = server.Service(self.service.data)
         self.assertEqual((again.settings["encoder"], again.settings["cpus"]), ("cpu", 2))
 
+    def test_a_missing_drive_does_not_block_the_other_settings(self):
+        missing = str(self.library / "unplugged")
+        self.service.settings.update(library=missing, soundfont=missing + ".sf2")
+        everything = {**self.service.settings, "cpus": 1}         # the page always sends all of them
+        self.assertEqual(self.call("POST", "/api/settings", everything)[0].status, 200)
+        self.assertEqual(self.service.settings["cpus"], 1)
+        self.assertEqual(self.call("POST", "/api/settings", {"library": missing + "2"})[0].status, 400)
+
+    def test_reading_a_video_does_not_keep_it_open(self):
+        song = self.service.songs[self.id("Waterloo")]
+        song.output.parent.mkdir(parents=True, exist_ok=True)
+        song.output.write_bytes(bytes(30_000_000))
+        player = socket.create_connection(self.http.server_address)      # it reads a little, then pauses
+        self.addCleanup(player.close)
+        player.sendall(f"GET /media/{song.id}/x.mp4 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".encode())
+        player.recv(100)
+        new = song.output.with_suffix(".new")
+        new.write_bytes(b"new")
+        os.replace(new, song.output)
+
 
 class ToolsTest(unittest.TestCase):
     def test_download(self):
@@ -414,6 +642,34 @@ class ToolsTest(unittest.TestCase):
                 get_tools.download("ffmpeg", base, seen.append)
             self.assertEqual(sorted(p.name for p in base.rglob("*") if p.is_file()), ["LICENSE", "ffmpeg.exe"])
             self.assertEqual(seen[-1], 100)
+
+    def test_stopping_leaves_no_partial_download(self):
+        with tempfile.TemporaryDirectory() as t:
+            base, begun = Path(t), threading.Event()
+            (base / ".ffmpeg-old").mkdir()
+            (base / ".ffmpeg-old" / "download.zip").write_bytes(b"x")      # from a computer that was switched off
+
+            class Endless:
+                headers = {}
+                __enter__ = lambda self: self
+                __exit__ = lambda self, *a: None
+
+                def read(self, size):
+                    begun.set()
+                    time.sleep(0.01)
+                    return bytes(size)
+
+            real, clean = get_tools.download, get_tools.clean
+            service = server.Service(base / "data")
+            with mock.patch.object(get_tools.urllib.request, "urlopen", lambda *a, **k: Endless()), \
+                    mock.patch.object(get_tools, "download", lambda name, **k: real(name, base=base, **k)), \
+                    mock.patch.object(get_tools, "clean", lambda: clean(base)), mock.patch.object(conv, "find_tool", lambda name: None), \
+                    mock.patch.object(conv, "encoder_works", lambda name: False), mock.patch.object(conv, "limit_cpus", lambda n: [0]), \
+                    mock.patch.object(server.os, "name", "nt"), self.assertLogs(server.log, "ERROR"):
+                service.start()
+                self.assertTrue(begun.wait(10))
+                service.stop()
+                self.assertEqual([p.name for p in base.iterdir()], ["data"])
 
     def test_basic_soundfont(self):
         with tempfile.TemporaryDirectory() as t:
