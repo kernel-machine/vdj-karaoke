@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 BASE = Path(__file__).resolve().parent
+BASIC_SOUNDFONT = BASE / "tools" / "soundfont"
 log = logging.getLogger("vdj-karaoke")
 MIDI_TYPES = (".mid", ".midi", ".kar", ".rmi")
 W, H, FPS = 1280, 720, 30
@@ -414,7 +415,8 @@ def find_tool(name):
 
 
 def find_soundfont():
-    return next(iter(sorted(BASE.glob("*.sf[23]"))), None)
+    """The user's SoundFont in this folder, else the basic one that get_tools.py downloads."""
+    return next((f for folder in (BASE, BASIC_SOUNDFONT) for f in sorted(folder.glob("*.sf[23]"))), None)
 
 
 def _render_audio(job, sf2, duration, cpus):

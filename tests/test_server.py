@@ -1,17 +1,21 @@
 """Run with:  python -m unittest discover tests"""
+import hashlib
 import http.client
 import json
+import socket
 import struct
 import sys
 import tempfile
 import threading
 import time
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import convert as conv
+import get_tools
 import server
 
 
@@ -68,6 +72,36 @@ class ConvertTest(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 10)
 
 
+class StoppableServer(server.Server):
+    """Closing it also drops the open connections, as the end of the real process does.
+
+    The plugin keeps its connection open, so a stopped server would go on answering it."""
+
+    def __init__(self, *args):
+        self.connections = set()
+        super().__init__(*args)
+
+    def process_request(self, request, client_address):
+        self.connections.add(request)
+        super().process_request(request, client_address)
+
+    def shutdown_request(self, request):
+        self.connections.discard(request)
+        super().shutdown_request(request)
+
+    def server_close(self):
+        super().server_close()
+        for connection in list(self.connections):
+            try:
+                connection.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass                              # already closed by the other side
+
+    def handle_error(self, request, client_address):
+        if not isinstance(sys.exception(), ConnectionError):     # expected when a connection is dropped
+            super().handle_error(request, client_address)
+
+
 class ServerBase(unittest.TestCase):
     def setUp(self, port=0):
         temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -105,7 +139,7 @@ class ServerBase(unittest.TestCase):
         self.service._threads = [self.service._spawn(self.service._work)]
         self.service._spawn(self.service._probe_encoders)
         self.addCleanup(self.service.stop)
-        self.http = server.Server(("127.0.0.1", port), server.make_handler(self.service))
+        self.http = StoppableServer(("127.0.0.1", port), server.make_handler(self.service))
         threading.Thread(target=self.http.serve_forever, daemon=True).start()
         self.addCleanup(self.http.server_close)
         self.addCleanup(self.http.shutdown)
@@ -186,12 +220,138 @@ class ServerTest(ServerBase):
         self.assertEqual(self.call("GET", "/media/unknown/x.mp4")[0].status, 404)
         self.assertEqual(self.call("GET", "/../server.py")[0].status, 404)
 
+    def test_missing_paths_are_reported(self):
+        def state():
+            s = json.loads(self.call("GET", "/api/state")[1])
+            return s["invalid"], s["problems"]
+
+        self.assertEqual(state(), ([], []))
+        with mock.patch.object(conv, "find_soundfont", lambda: None):
+            self.service.settings.update(library="", videos="", soundfont="")
+            invalid, problems = state()
+            self.assertEqual(invalid, ["library", "videos", "soundfont"])
+            self.assertTrue(all("not set" in p for p in problems))
+            missing = str(self.library / "missing")
+            self.service.settings.update(library=missing, videos=missing, soundfont=missing + ".sf2")
+            invalid, problems = state()
+            self.assertEqual(invalid, ["library", "soundfont"])                # the video folder is created when needed
+            self.assertTrue(all("not available" in p for p in problems))
+
+    def test_browse_window(self):
+        release = threading.Event()
+
+        def window(output, code=0):
+            return mock.patch.object(server.subprocess, "Popen", return_value=mock.Mock(
+                returncode=code, communicate=lambda: (release.wait(10), (output.encode(), b""))[1]))
+
+        with window("C:\\Città"):
+            answers = []
+            first = threading.Thread(target=lambda: answers.append(self.call("POST", "/api/browse/library", {"current": "C:\\"})[1]))
+            first.start()
+            while not self.service._browse_lock.locked():
+                time.sleep(0.01)
+            self.assertEqual(self.call("POST", "/api/browse/videos")[0].status, 409)      # one window at a time
+            release.set()
+            first.join(10)
+            self.assertEqual(json.loads(answers[0]), {"path": "C:\\Città"})
+        with window(""):                                                                  # closed without a choice
+            self.assertEqual(json.loads(self.call("POST", "/api/browse/soundfont")[1]), {"path": ""})
+        with window("", code=1):
+            r, data = self.call("POST", "/api/browse/library")
+            self.assertEqual((r.status, b"Type the path" in data), (409, True))
+        self.assertEqual(self.call("POST", "/api/browse/other")[0].status, 404)
+
     def test_settings_are_checked_and_saved(self):
         for bad in ({"library": "Z:\\missing"}, {"encoder": "magic"}, {"cpus": "many"}, {"videos": "relative"}, {"soundfont": __file__}):
             self.assertEqual(self.call("POST", "/api/settings", bad)[0].status, 400, bad)
         self.assertEqual(self.call("POST", "/api/settings", {"encoder": "cpu", "cpus": 2})[0].status, 200)
         again = server.Service(self.service.data)
         self.assertEqual((again.settings["encoder"], again.settings["cpus"]), ("cpu", 2))
+
+
+class ToolsTest(unittest.TestCase):
+    def test_download(self):
+        with tempfile.TemporaryDirectory() as t:
+            base, archive = Path(t) / "app", Path(t) / "f.zip"
+            base.mkdir()
+            with zipfile.ZipFile(archive, "w") as z:
+                for name in ("bin/ffmpeg.exe", "bin/ffplay.exe", "LICENSE"):
+                    z.writestr("ffmpeg-x/" + name, "x")
+            checksum, seen = hashlib.sha256(archive.read_bytes()).hexdigest(), []
+
+            def source(sha256):
+                return mock.patch.dict(get_tools.TOOLS, ffmpeg=get_tools.Tool("ffmpeg", archive.as_uri(), sha256, ("ffmpeg.exe", "LICENSE")))
+
+            with source("wrong"), self.assertRaises(ValueError):
+                get_tools.download("ffmpeg", base)
+            self.assertEqual(list(base.iterdir()), [])                  # nothing is installed
+            with source(checksum):
+                get_tools.download("ffmpeg", base, seen.append)
+            self.assertEqual(sorted(p.name for p in base.rglob("*") if p.is_file()), ["LICENSE", "ffmpeg.exe"])
+            self.assertEqual(seen[-1], 100)
+
+    def test_basic_soundfont(self):
+        with tempfile.TemporaryDirectory() as t:
+            base, source = Path(t) / "app", Path(t) / "General.sf3"
+            base.mkdir()
+            source.write_bytes(b"sound")
+            tool = get_tools.Tool("a basic SoundFont", source.as_uri(), hashlib.sha256(b"sound").hexdigest())
+            service = server.Service(Path(t) / "data")
+            with mock.patch.object(conv, "BASE", base), mock.patch.object(conv, "BASIC_SOUNDFONT", base / "tools" / "soundfont"):
+                with mock.patch.dict(get_tools.TOOLS, soundfont=tool):
+                    get_tools.download("soundfont", base)
+                self.assertEqual(service.soundfont().name, "General.sf3")
+                self.assertTrue(service.state()["basicSoundfont"])
+                (base / "own.sf2").touch()                              # the user's own one comes first
+                self.assertEqual(service.soundfont().name, "own.sf2")
+                self.assertFalse(service.state()["basicSoundfont"])
+                with mock.patch.object(get_tools, "download") as download:
+                    service._get_tool("soundfont")
+                download.assert_not_called()
+
+    def test_failure_is_shown(self):
+        with tempfile.TemporaryDirectory() as t:
+            service = server.Service(t)
+            with mock.patch.object(conv, "find_tool", lambda name: None), self.assertLogs(server.log, "ERROR"), \
+                    mock.patch.object(get_tools, "download", side_effect=OSError("no network")):
+                service._prepare_tools()
+                self.assertTrue(all("no network" in p for p in service.problems()[-2:]))
+                self.assertTrue(service._probed.is_set())
+
+
+class PluginInstallTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name) / "VirtualDJ"
+        self.home.mkdir()
+        self.source = Path(temp.name) / "VDJ Karaoke.dll"
+        self.target = self.home / "Plugins64" / "OnlineSources" / self.source.name
+
+    def install(self, expected, home=True):
+        with self.assertLogs(server.log, "INFO") as logs:
+            server.install_plugin(self.home if home else None, self.source)
+        self.assertIn(expected, logs.output[0])
+
+    def test_copied_once_then_kept_up_to_date(self):
+        self.install("build it first")
+        self.source.write_bytes(b"one")
+        self.install("plugin installed in")
+        self.install("already installed")
+        self.source.write_bytes(b"two")
+        self.install("plugin updated in")
+        self.assertEqual(self.target.read_bytes(), b"two")
+        self.assertEqual(len(list(self.target.parent.iterdir())), 1)       # nothing left behind
+
+    def test_problems_do_not_stop_the_service(self):
+        self.source.write_bytes(b"one")
+        self.install("VirtualDJ was not found", home=False)
+        self.install("plugin installed in")
+        self.source.write_bytes(b"two")
+        with mock.patch.object(server.os, "replace", side_effect=PermissionError):      # VirtualDJ is using it
+            self.install("close VirtualDJ")
+        self.assertEqual(self.target.read_bytes(), b"one")
+        self.assertEqual(len(list(self.target.parent.iterdir())), 1)
 
 
 if __name__ == "__main__":

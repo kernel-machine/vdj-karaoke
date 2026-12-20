@@ -1,5 +1,6 @@
 @echo off
 title VDJ Karaoke
 cd /d "%~dp0"
-python server.py --open
+echo Starting VDJ Karaoke...
+python server.py --background --open
 if errorlevel 1 pause

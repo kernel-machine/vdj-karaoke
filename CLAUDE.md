@@ -14,9 +14,10 @@ videos. It is meant for public release.
 ## State on 2026-12-20
 
 - Done and tried with real songs: `convert.py`, `server.py`, `web/index.html`.
-- `plugin/VdjKaraoke.cpp` is written but **has never been compiled or loaded in VirtualDJ**.
+- `plugin/VdjKaraoke.cpp` compiles with MSVC 19.44 and passes its tests. VirtualDJ Pro loads it and lists the folders;
+  the rest of step 3 is not confirmed yet.
 - `tests/test_plugin.py` loads the built DLL through its virtual tables, as VirtualDJ does. It is skipped
-  until the DLL exists and has never run either, so a failure may be in the test itself.
+  until the DLL exists.
 
 ## Next steps
 
@@ -25,12 +26,19 @@ videos. It is meant for public release.
 3. Check in VirtualDJ: browsing, search, context menus, loading a ready and an unconverted song, seeking, video output,
    and the effect of `isKaraoke` (the last field sent by `tracks()` in `server.py`; no rebuild needed to change it).
 4. Play two video decks with stems while converting, with NVENC and with the CPU, and listen for dropouts.
-5. Before release: a "Browse" button for folders, a package that includes Python, a project licence, the terms of the
+5. Before release: a package that includes Python (with tkinter, for `browse.py`), a project licence, the terms of the
    VirtualDJ SDK headers in `plugin/sdk`, ffmpeg (GPL) and FluidSynth (LGPL) distribution, and AMD's AMF encoder.
 
 ## Findings worth keeping
 
+- Online Source plugins need a VirtualDJ Pro licence (VDJPedia, Plugins_SDKv8_Example7). Without it, build 9746 did not
+  load the installed DLL and "VDJ Karaoke" did not appear.
+- `start.bat` runs the service without a window; its start-up errors go to `data/start.log`. The service copies the
+  plugin into VirtualDJ on every start if it is missing or different.
 - The plugin needs the Microsoft C++ ABI: MinGW lays out the SDK's virtual destructor differently.
+- `get_tools.py` pins the SHA-256 of ffmpeg, FluidSynth and the basic SoundFont, MuseScore General (MIT).
+  GeneralUser GS was left out: its author asks not to link to the file directly. They are downloaded from their publishers, not
+  redistributed; an ffmpeg already on PATH is used as it is.
 - ffmpeg's default AAC coder took longer than the whole video; `-aac_coder fast` fixed it.
 - Quick Sync saved little CPU on an i7-13700H (7-20%, against 36-56% with NVENC).
 - Drawing text on the GPU with libplacebo was not clearly faster than libass on the CPU.

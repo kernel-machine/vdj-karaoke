@@ -1,6 +1,8 @@
 """Local service behind the VirtualDJ plugin and the control panel.
 
-Usage:  python server.py [--open]
+Usage:  python server.py [--open]         in this window
+        python server.py --background     without a window, as start.bat does
+        python server.py --stop           as stop.bat does
 
 Listens on 127.0.0.1 only. It indexes the MIDI library, converts songs on demand
 and serves the finished videos to VirtualDJ.
@@ -13,6 +15,8 @@ import logging
 import logging.handlers
 import os
 import re
+import socket
+import subprocess
 import sys
 import threading
 import time
@@ -25,12 +29,16 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import convert as conv
+import get_tools
 
 VERSION = "0.1.0"
 HOST, PORT = "127.0.0.1", 8766
+PANEL = f"http://{HOST}:{PORT}/"
+START_WAIT = 20               # seconds allowed to start or stop the service
 DECK_WAIT = 55                # seconds a deck waits for a conversion; the plugin gives up after 65
 RESCAN_AFTER = 60             # seconds before browsing from VirtualDJ triggers a new scan
 WEB = conv.BASE / "web"
+PLUGIN = conv.BASE / "plugin" / "build" / "VDJ Karaoke.dll"
 log = logging.getLogger("vdj-karaoke")
 
 
@@ -70,7 +78,10 @@ class Service:
         self.messages = collections.deque(maxlen=200)
         self.encoders = {"cpu": True}     # filled in by the probe; a missing key means "not known yet"
         self._probed = threading.Event()
+        self._downloads = {}              # what to say about each missing tool
         self._scan_lock = threading.Lock()
+        self._browse_lock = threading.Lock()
+        self._dialog = None               # the process that shows the "Browse" window
         # Queue state, guarded by _changed.
         self._changed = threading.Condition()
         self._queue = []                  # song ids; urgent ones always come first
@@ -127,17 +138,70 @@ class Service:
         if rescan:
             self.scan()
 
-    def problems(self):
-        found = []
-        if not self.settings["library"]:
-            found.append("Choose the folder that contains your MIDI/KAR files.")
-        elif not Path(self.settings["library"]).is_dir():
-            found.append("The song folder is not available.")
-        sf2 = self.soundfont()
-        if not sf2 or not sf2.is_file():
-            found.append("Choose a General MIDI SoundFont (.sf2).")
-        found += [f"{name} is missing." for tool, name in (("ffmpeg", "ffmpeg"), ("fluidsynth", "FluidSynth")) if not conv.find_tool(tool)]
+    def browse(self, kind, current=""):
+        """Let the user choose a path in a window of the operating system. Return "" if they close it."""
+        if not self._browse_lock.acquire(blocking=False):
+            raise RuntimeError("The selection window is already open. It may be behind the browser.")
+        try:
+            self._dialog = subprocess.Popen([sys.executable, str(conv.BASE / "browse.py"), kind, current], stdin=subprocess.DEVNULL,
+                                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            chosen, errors = self._dialog.communicate()
+            if self._dialog.returncode and not self._stopping:
+                log.error("selection window: %s", errors.decode("utf-8", "replace").strip()[-300:])
+                raise RuntimeError("The selection window could not be opened. Type the path instead.")
+            return chosen.decode("utf-8")
+        finally:
+            self._dialog = None
+            self._browse_lock.release()
+
+    def path_problems(self):
+        """What is wrong with each path in the settings, by setting name."""
+        found = {}
+        library, videos, sf2 = self.settings["library"], self.settings["videos"], self.soundfont()
+        if not library:
+            found["library"] = "The song folder is not set. Choose the folder that contains your MIDI/KAR files."
+        elif not Path(library).is_dir():
+            found["library"] = f"The song folder is not available: {library}"
+        if not videos or not Path(videos).is_absolute():
+            found["videos"] = "The video folder is not set. Choose where to save the videos."
+        elif not Path(Path(videos).anchor).is_dir():     # the folder itself is created when needed
+            found["videos"] = f"The drive of the video folder is not available: {videos}"
+        if not sf2:
+            found["soundfont"] = self._downloads.get("soundfont", "The SoundFont is not set. Choose a General MIDI .sf2 file.")
+        elif not sf2.is_file():
+            found["soundfont"] = f"The SoundFont is not available: {sf2}"
         return found
+
+    def problems(self, paths=None):
+        found = list((self.path_problems() if paths is None else paths).values())
+        found += [self._downloads.get(name, f"{get_tools.TOOLS[name].label} is missing.") for name in get_tools.PROGRAMS if not conv.find_tool(name)]
+        return found
+
+    def _prepare_tools(self):
+        """Download what this computer does not have yet. The encoders can be tried once ffmpeg is there."""
+        if os.name == "nt":
+            self._downloads = {name: f"Next download: {tool.label}." for name, tool in get_tools.TOOLS.items()}
+        self._get_tool("ffmpeg")
+        self._probe_encoders()
+        self._get_tool("fluidsynth")
+        self._get_tool("soundfont")
+
+    def _get_tool(self, name):
+        if os.name != "nt" or (conv.find_tool(name) if name in get_tools.PROGRAMS else self.soundfont()):
+            return
+        label = get_tools.TOOLS[name].label
+
+        def progress(percent):
+            self._downloads[name] = f"Downloading {label}, needed to convert songs: {percent}%"
+
+        progress(0)
+        log.info("downloading %s", label)
+        try:
+            get_tools.download(name, progress=progress, stopping=lambda: self._stopping)
+            log.info("%s installed", label)
+        except Exception as e:
+            self._downloads[name] = f"{label} could not be downloaded ({e}). Check the Internet connection, then run stop.bat and start.bat."
+            log.error("%s could not be downloaded: %s", label, e)
 
     # ---------------------------------------------------------------- library
 
@@ -306,7 +370,7 @@ class Service:
 
     def start(self):
         conv.limit_cpus(self.settings["cpus"])
-        self._threads = [self._spawn(self._work), self._spawn(self._probe_encoders), self._spawn(self.scan)]
+        self._threads = [self._spawn(self._work), self._spawn(self._prepare_tools), self._spawn(self.scan)]
 
     def stop(self):
         with self._changed:
@@ -314,6 +378,9 @@ class Service:
             if self._job:
                 self._job.cancel()
             self._changed.notify_all()
+        dialog = self._dialog
+        if dialog:
+            dialog.kill()
         if self._threads:
             self._threads[0].join(10)
 
@@ -332,10 +399,10 @@ class Service:
     def state(self):
         with self._changed:
             queue, current, started = list(self._queue), self._current, self._started
-        sf2 = self.soundfont()
-        return {"version": VERSION, "revision": self.revision, "settings": self.settings, "soundfont": sf2.name if sf2 else "",
-                "problems": self.problems(), "encoders": self.encoders, "cpuCount": os.cpu_count() or 1,
-                "songs": len(self.songs), "folders": self.folders(),
+        sf2, paths = self.soundfont(), self.path_problems()
+        return {"version": VERSION, "revision": self.revision, "settings": self.settings, "soundfont": sf2.name if sf2 else "", "basicSoundfont": bool(sf2) and sf2.parent == conv.BASIC_SOUNDFONT,
+                "problems": self.problems(paths), "invalid": list(paths), "encoders": self.encoders, "cpuCount": os.cpu_count() or 1,
+                "songs": len(self.songs),
                 "current": self.describe(self.songs[current]) | {"seconds": round(time.monotonic() - started)} if current in self.songs else None,
                 "queue": [self.describe(self.songs[i]) for i in queue[:50] if i in self.songs], "queued": len(queue),
                 "log": list(self.messages)[-60:]}
@@ -472,7 +539,7 @@ def make_handler(service, shutdown=lambda: None):
                     self._json(service.state())
                 case ["api", "songs"]:
                     found = service.find(query.get("q", ""), query.get("folder", "all"))
-                    self._json({"total": len(found), "songs": [service.describe(s) for s in found[:300]]})
+                    self._json({"total": len(found), "songs": [service.describe(s) for s in found[:50]]})
                 # Plain text for the plugin, one item per line, fields separated by tabs.
                 case ["api", "vdj", "folders"]:
                     if time.monotonic() - service.scanned_at > RESCAN_AFTER:
@@ -516,6 +583,12 @@ def make_handler(service, shutdown=lambda: None):
                         service.update_settings(body)
                     except ValueError as e:
                         raise HttpError(400, str(e)) from None
+                case ["api", "browse", ("library" | "videos" | "soundfont") as kind]:
+                    try:
+                        self._json({"path": service.browse(kind, str(body.get("current", "")))})
+                    except RuntimeError as e:
+                        raise HttpError(409, str(e)) from None
+                    return
                 case ["api", "prepare", song_id]:
                     service.request(song(song_id).id, force=bool(body.get("force")))
                 case ["api", "prepare"]:
@@ -555,35 +628,150 @@ class _Memory(logging.Handler):
                               "text": record.getMessage()})
 
 
+# ---------------------------------------------------------------- VirtualDJ plugin
+
+def vdj_home():
+    """VirtualDJ's data folder for this Windows user, or None."""
+    places = []
+    if os.name == "nt":
+        import winreg
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\VirtualDJ") as key:
+                places.append(Path(winreg.QueryValueEx(key, "HomeFolder")[0]))
+        except OSError:
+            pass
+    if os.environ.get("LOCALAPPDATA"):
+        places.append(Path(os.environ["LOCALAPPDATA"]) / "VirtualDJ")
+    places.append(Path.home() / "Documents" / "VirtualDJ")
+    return next((p for p in places if p.is_absolute() and p.is_dir()), None)
+
+
+def install_plugin(home, source=PLUGIN):
+    """Copy the plugin into VirtualDJ if it is missing there or differs from ours. Never stops the service."""
+    if not home:
+        log.warning("plugin not installed: VirtualDJ was not found for this Windows user")
+        return
+    target = home / "Plugins64" / "OnlineSources" / source.name
+    try:
+        installed = target.read_bytes() if target.exists() else None
+        if not source.exists():
+            if installed is None:
+                log.warning("plugin not installed: build it first with plugin\\build.ps1")
+            return
+        wanted = source.read_bytes()
+        if installed == wanted:
+            log.info("plugin: already installed in VirtualDJ")
+            return
+        target.parent.mkdir(parents=True, exist_ok=True)
+        partial = target.with_name(target.name + ".partial")
+        try:
+            partial.write_bytes(wanted)
+            os.replace(partial, target)          # VirtualDJ never sees half a file
+        finally:
+            partial.unlink(missing_ok=True)
+        log.info("plugin %s in %s. Restart VirtualDJ if it is open.", "updated" if installed else "installed", target.parent)
+    except PermissionError:
+        log.warning("plugin not updated: close VirtualDJ, then run stop.bat and start.bat")
+    except OSError as e:
+        log.warning("plugin not installed: %s", e)
+
+
+# ---------------------------------------------------------------- start and stop
+
+def _ask(path, post=False, timeout=3):
+    request = urllib.request.Request(PANEL + path, b"{}" if post else None, {"X-VDJ-Karaoke": "1"})
+    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=timeout) as r:
+        return json.load(r)
+
+
+def _running(timeout=3):
+    """Is this program, and not another one, answering on the port?"""
+    try:
+        return "encoders" in _ask("api/state", timeout=timeout)
+    except (OSError, ValueError):
+        return False
+
+
+def _port_free():
+    with socket.socket() as s:                   # quicker than waiting for a refused connection
+        try:
+            s.bind((HOST, PORT))
+            return True
+        except OSError:
+            return False
+
+
+def start_in_background():
+    """Start the service without a window and return once it answers."""
+    if not _port_free() and _running():
+        print(f"Already running: {PANEL}")
+        return
+    output = conv.BASE / "data" / "start.log"
+    output.parent.mkdir(parents=True, exist_ok=True)
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    with open(output, "wb") as f:
+        process = subprocess.Popen([sys.executable, str(Path(__file__).resolve())], cwd=conv.BASE, stdin=subprocess.DEVNULL,
+                                   stdout=f, stderr=subprocess.STDOUT, creationflags=flags)
+    deadline = time.monotonic() + START_WAIT
+    while not _running(timeout=0.5):
+        if process.poll() is not None:
+            sys.exit("VDJ Karaoke could not start.\n" + output.read_text(encoding="utf-8", errors="replace").strip())
+        if time.monotonic() > deadline:
+            process.kill()
+            sys.exit(f"VDJ Karaoke did not answer within {START_WAIT} seconds. See {output.parent}.")
+        time.sleep(0.1)
+    print(f"VDJ Karaoke is running: {PANEL}")
+
+
+def stop_running():
+    """Stop the service started by start.bat, from another process."""
+    if _port_free():
+        print("VDJ Karaoke is not running.")
+        return
+    if not _running():
+        sys.exit(f"Port {PORT} is used by another program.")
+    _ask("api/shutdown", post=True)
+    deadline = time.monotonic() + START_WAIT
+    while not _port_free():
+        if time.monotonic() > deadline:
+            sys.exit("VDJ Karaoke is still stopping. Try again in a moment.")
+        time.sleep(0.1)
+    print("VDJ Karaoke has stopped.")
+
+
 def main():
     p = argparse.ArgumentParser(description="Local service for karaoke videos in VirtualDJ.")
     p.add_argument("--open", action="store_true", help="open the control panel in the browser")
+    p.add_argument("--background", action="store_true", help="start the service without a window, then return")
+    p.add_argument("--stop", action="store_true", help="stop the running service")
     args = p.parse_args()
-    panel = f"http://{HOST}:{PORT}/"
+    if args.stop:
+        return stop_running()
+    if args.background:
+        start_in_background()
+        if args.open:
+            webbrowser.open(PANEL)
+        return
     service = Service(conv.BASE / "data")
     try:
         server = Server((HOST, PORT), make_handler(service, lambda: threading.Thread(target=server.shutdown).start()))
     except OSError:
-        try:
-            with urllib.request.urlopen(panel + "api/state", timeout=3) as r:
-                running = "encoders" in json.load(r)
-        except (OSError, ValueError):
-            running = False
-        if not running:
+        if not _running():
             sys.exit(f"Port {PORT} is used by another program.")
-        print(f"Already running: {panel}")
+        print(f"Already running: {PANEL}")
         if args.open:
-            webbrowser.open(panel)
+            webbrowser.open(PANEL)
         return
     log.setLevel(logging.INFO)
     file_log = logging.handlers.RotatingFileHandler(service.data / "server.log", maxBytes=500_000, backupCount=1, encoding="utf-8")
     file_log.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
     for handler in (file_log, _Memory(service.messages)):
         log.addHandler(handler)
+    install_plugin(vdj_home())
     service.start()
-    print(f"VDJ Karaoke {VERSION} is running: {panel}\nKeep this window open while you use VirtualDJ. Press Ctrl+C to stop.", flush=True)
+    print(f"VDJ Karaoke {VERSION} is running: {PANEL}\nPress Ctrl+C to stop.", flush=True)
     if args.open:
-        webbrowser.open(panel)
+        webbrowser.open(PANEL)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

@@ -6,22 +6,30 @@ Converts MIDI/KAR backing tracks to karaoke MP4 videos that VirtualDJ can load o
 
 Requires Windows and Python 3.12 or later.
 
-1. Run `.\setup.ps1` in PowerShell. It downloads FluidSynth and lists anything else that is missing.
+1. Run `.\setup.ps1` in PowerShell. If you do not have ffmpeg, FluidSynth and
+   a SoundFont, it downloads them into `tools/`, and so does `start.bat` the first time (about 165 MB).
    If Windows blocks the script: `powershell -ExecutionPolicy Bypass -File setup.ps1`
-2. Put a General MIDI SoundFont (`.sf2`) in this folder, or choose one later in the control panel.
+2. For better sound, put your own General MIDI SoundFont (`.sf2`) in this folder or choose it in the control panel.
+   Otherwise the basic one, MuseScore General, is used.
 
-To build the VirtualDJ plugin you also need the Microsoft C++ Build Tools ("Desktop development with C++").
-Close VirtualDJ first, then run:
+The VirtualDJ plugin needs a VirtualDJ **Pro** licence: VirtualDJ offers Online Source plugins to Pro users only.
+Without it, convert the songs in the control panel and open the `Karaoke Videos` folder in VirtualDJ's browser.
+
+To build the plugin you also need the Microsoft C++ Build Tools ("Desktop development with C++").
+Run:
 
 ```powershell
-.\plugin\build.ps1 -Install
+.\plugin\build.ps1
 ```
+
+`start.bat` then copies the plugin into VirtualDJ when it is missing or out of date. Close VirtualDJ before an update.
 
 ## Control panel
 
 Run `start.bat`. It starts the local service and opens <http://127.0.0.1:8766/>, where you
 choose the song folder, SoundFont, video encoder and CPU limit, and convert songs ahead of
-a set. Keep its window open while you use VirtualDJ.
+a set. Its window closes once the service is running in the background. To stop the service, use
+"Stop service" in the control panel or run `stop.bat`, also before you update these files.
 
 One song is converted at a time. A song requested by a deck pauses the batch and goes first.
 
@@ -55,6 +63,8 @@ the performance cores to VirtualDJ. Prepare the set beforehand with `--fast` whe
 | `convert.py` | Reads lyrics and timing, synthesizes the audio and renders the video |
 | `server.py` | Local service: song index, queue, settings, video streaming |
 | `web/index.html` | Control panel |
+| `get_tools.py` | Downloads ffmpeg, FluidSynth and a basic SoundFont when they are missing |
+| `browse.py` | Opens the Windows dialog behind the "Browse" buttons |
 | `plugin/` | VirtualDJ plugin, build script and SDK headers |
 | `data/` | Settings, song index and log; created on first run |
 
@@ -69,7 +79,7 @@ Run the tests with `python -m unittest discover tests`.
 
 ## Status
 
-Working: converter, local service and control panel. The VirtualDJ plugin is written but not yet
-compiled or tested.
+Working: converter, local service and control panel. The VirtualDJ plugin loads and
+lists the song folders; loading songs on a deck has not been confirmed yet.
 
 See [THIRD-PARTY.md](THIRD-PARTY.md) for third-party notices.

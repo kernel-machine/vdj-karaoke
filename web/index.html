@@ -19,7 +19,7 @@
   h2 { font-size: 15px; margin: 0 0 12px; }
   #status { color: var(--muted); flex: 1; min-width: 0; }
   main { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 24px; padding: 24px; max-width: 1500px; margin: 0 auto; align-items: start; }
-  aside { display: grid; gap: 24px; }
+  .column { display: grid; gap: 24px; min-width: 0; }
   section.box { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px; min-width: 0; }
   button, input, select { font: inherit; color: inherit; border: 1px solid var(--line); border-radius: 6px; background: #1d1a38; padding: 7px 12px; }
   button { cursor: pointer; white-space: nowrap; }
@@ -31,7 +31,6 @@
   a { color: var(--sung); }
   .tools { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
   .tools input { flex: 1 1 220px; min-width: 0; }
-  .tools select { max-width: 240px; }
   .scroll { overflow-x: auto; }
   table { border-collapse: collapse; width: 100%; }
   th { text-align: left; font-weight: 400; font-size: 13px; color: var(--muted); }
@@ -44,18 +43,24 @@
   .state.ready { color: var(--good); }
   .state.converting { color: var(--sung); }
   .state.failed { color: var(--bad); }
-  #problems { margin: 24px auto 0; max-width: 1452px; padding: 12px 16px; border: 1px solid var(--bad); border-radius: 8px; }
+  #problems { margin: 24px auto 0; width: calc(100% - 48px); max-width: 1452px; padding: 12px 16px; border: 1px solid var(--bad); border-radius: 8px; background: #2c1322; color: #ffc9c9; }
   #problems:empty { display: none; }
-  #problems p { margin: 0; }
+  #problems p { margin: 0; overflow-wrap: anywhere; }
+  #problems p::before { content: "⚠ "; }
+  [aria-invalid=true] { border-color: var(--bad); }
+  #status.error { font-size: inherit; color: var(--bad); }
   form { display: grid; gap: 14px; }
   label { display: grid; gap: 5px; font-size: 13px; color: var(--muted); }
-  label input, label select { color: var(--text); font-size: 14px; width: 100%; }
+  label input, label select, .pick input { color: var(--text); font-size: 14px; width: 100%; }
+  .field { display: grid; gap: 5px; }
+  .pick { display: flex; gap: 8px; }
+  .pick input { flex: 1; min-width: 0; }
   input[type=range] { padding: 0; accent-color: var(--sung); }
   #log { margin: 0; max-height: 220px; overflow: auto; font: 12px/1.5 Consolas, monospace; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
   .row { display: flex; justify-content: space-between; gap: 12px; align-items: center; }
   ol { margin: 10px 0 0; padding: 0; list-style: none; color: var(--muted); font-size: 13px; }
   ol li { padding: 3px 0; overflow-wrap: anywhere; }
-  @media (max-width: 1000px) { main { grid-template-columns: minmax(0, 1fr); padding: 16px; } #problems { margin: 16px 16px 0; } }
+  @media (max-width: 1000px) { main { grid-template-columns: minmax(0, 1fr); padding: 16px; } #problems { margin-top: 16px; width: calc(100% - 32px); } }
 </style>
 </head>
 <body>
@@ -66,33 +71,45 @@
 </header>
 <div id="problems" role="alert"></div>
 <main>
-  <section>
-    <div class="tools">
-      <input id="search" type="search" placeholder="Search artist, title or folder" aria-label="Search songs">
-      <select id="folder" aria-label="Folder"></select>
-      <button id="rescan">Rescan folder</button>
-      <button id="prepare" class="main">Convert all shown</button>
-    </div>
-    <div class="scroll">
-      <table>
-        <thead><tr><th>Song</th><th>Length</th><th>Video</th><th></th></tr></thead>
-        <tbody id="songs"></tbody>
-      </table>
-    </div>
-    <p id="count" class="note"></p>
-  </section>
-  <aside>
+  <div class="column">
+    <section class="box">
+      <h2>Songs</h2>
+      <div class="tools">
+        <input id="search" type="search" placeholder="Find a song by artist, title or folder" aria-label="Find songs">
+        <button id="rescan">Rescan folder</button>
+        <button id="prepare" class="main" disabled>Convert all songs</button>
+      </div>
+      <p id="count" class="note" role="status"></p>
+      <div id="results" class="scroll" hidden>
+        <table>
+          <thead><tr><th>Song</th><th>Length</th><th>Video</th><th></th></tr></thead>
+          <tbody id="songs"></tbody>
+        </table>
+      </div>
+    </section>
     <section class="box">
       <div class="row"><h2>Conversion</h2><button id="cancel" class="small">Stop all</button></div>
       <div id="current"></div>
       <ol id="queue"></ol>
     </section>
+  </div>
+  <aside class="column">
     <section class="box">
       <h2>Settings</h2>
       <form id="settings">
-        <label>Song folder (MIDI/KAR)<input name="library" placeholder="C:\Karaoke" spellcheck="false"></label>
-        <label>Video folder<input name="videos" spellcheck="false"></label>
-        <label>SoundFont<input name="soundfont" spellcheck="false"></label>
+        <div class="field">
+          <label for="library">Song folder (MIDI/KAR)</label>
+          <div class="pick"><input id="library" name="library" placeholder="C:\Karaoke" spellcheck="false"><button type="button" data-pick="library" aria-label="Browse: Song folder (MIDI/KAR)">Browse…</button></div>
+        </div>
+        <div class="field">
+          <label for="videos">Video folder</label>
+          <div class="pick"><input id="videos" name="videos" spellcheck="false"><button type="button" data-pick="videos" aria-label="Browse: Video folder">Browse…</button></div>
+        </div>
+        <div class="field">
+          <label for="soundfont">SoundFont</label>
+          <div class="pick"><input id="soundfont" name="soundfont" spellcheck="false"><button type="button" data-pick="soundfont" aria-label="Browse: SoundFont">Browse…</button></div>
+          <span id="basic" class="note" hidden>Using a basic SoundFont. Choose a better one before converting your songs: videos that are ready keep the old sound until you rebuild them.</span>
+        </div>
         <label>Video encoder<select name="encoder">
           <option value="auto">Automatic</option>
           <option value="nvenc">NVIDIA NVENC</option>
@@ -110,7 +127,7 @@
 const $ = id => document.getElementById(id);
 const form = $('settings');
 const STATES = {new: 'Not converted', queued: 'Waiting', converting: 'Converting', ready: 'Ready', failed: 'Failed'};
-let state = null, revision = -1, dirty = false, stopped = false;
+let state = null, shownProblems = '', revision = -1, dirty = false, stopped = false;
 
 function el(tag, text, cls) {
   const e = document.createElement(tag);
@@ -125,6 +142,7 @@ async function post(path, body = {}) {
   const r = await fetch(path, {method: 'POST', headers: {'Content-Type': 'application/json', 'X-VDJ-Karaoke': '1'}, body: JSON.stringify(body)});
   if (!r.ok) throw new Error(await r.text());
   refresh();
+  return r.json();
 }
 const run = promise => promise.catch(e => { $('status').textContent = e.message; });
 
@@ -135,10 +153,28 @@ function button(text, name, action) {
   return b;
 }
 
+const searched = () => $('search').value.trim();
+let found = 0;                                               // songs that "Convert all" would act on
+
+function showCount(text, convertible) {
+  $('count').textContent = text;
+  $('prepare').textContent = searched() ? 'Convert all found' : 'Convert all songs';
+  $('prepare').disabled = !convertible;
+}
+
+// A library can hold thousands of songs: they are listed only as the results of a search.
 async function loadSongs() {
-  const query = new URLSearchParams({q: $('search').value, folder: $('folder').value || 'all'});
-  const data = await (await fetch('/api/songs?' + query)).json();
-  if (query.get('q') !== $('search').value) return;          // a newer search is on its way
+  const q = searched();
+  $('results').hidden = !q;
+  if (!q) {
+    $('songs').replaceChildren();
+    found = state ? state.songs : 0;
+    return showCount(found ? `${found} songs in the library. Search to see or convert single songs.` : 'No songs yet. Set the song folder in Settings.', found);
+  }
+  const data = await (await fetch('/api/songs?' + new URLSearchParams({q}))).json();
+  if (q !== searched()) return;                              // a newer search is on its way
+  found = data.total;
+  $('results').hidden = !found;
   $('songs').replaceChildren(...data.songs.map(s => {
     const tr = el('tr'), name = el('td'), actions = el('td');
     name.append(el('div', s.title), el('div', [s.artist, s.folder].filter(Boolean).join(' · '), 'artist'));
@@ -157,9 +193,9 @@ async function loadSongs() {
     tr.append(name, el('td', length(s.duration), 'length'), el('td', STATES[s.state], 'state ' + s.state), actions);
     return tr;
   }));
-  $('count').textContent = !data.total ? (state.songs ? 'No songs match this search.' : 'No songs yet. Set the song folder in Settings.')
-    : data.total > data.songs.length ? `Showing ${data.songs.length} of ${data.total} songs. Search to narrow the list.` : `${data.total} songs`;
-  $('prepare').disabled = !data.songs.some(s => s.state === 'new' || s.state === 'failed') && data.total <= data.songs.length;
+  showCount(!found ? 'No songs match this search.'
+    : found > data.songs.length ? `Showing ${data.songs.length} of ${found} songs found. Type more to narrow the search.` : `${found} found`,
+    found > data.songs.length || data.songs.some(s => s.state === 'new' || s.state === 'failed'));
 }
 
 function cpuText() {
@@ -174,6 +210,17 @@ function fillSettings() {
   cpuText();
 }
 
+// A path that was changed but not saved yet is not marked: the service has not checked it.
+function markPaths() {
+  for (const key of ['library', 'videos', 'soundfont'])
+    form[key].setAttribute('aria-invalid', Boolean(state) && state.invalid.includes(key) && form[key].value === state.settings[key]);
+}
+
+function note(text, isError) {
+  $('saved').textContent = text;
+  $('saved').className = isError ? 'error' : 'note';
+}
+
 async function refresh() {
   if (stopped) return;
   try {
@@ -183,8 +230,13 @@ async function refresh() {
     return;
   }
   const c = state.current;
-  $('status').textContent = c ? `Converting, ${state.queued} waiting` : 'Ready for VirtualDJ';
-  $('problems').replaceChildren(...state.problems.map(p => el('p', p)));
+  $('status').textContent = state.problems.length ? 'Not ready yet' : c ? `Converting, ${state.queued} waiting` : 'Ready for VirtualDJ';
+  $('status').className = state.problems.length ? 'error' : '';
+  const problems = state.problems.join('\n');
+  if (problems !== shownProblems) {                          // or screen readers would repeat them at every refresh
+    shownProblems = problems;
+    $('problems').replaceChildren(...state.problems.map(p => el('p', p)));
+  }
   $('current').replaceChildren(...(c ? [el('div', label(c)), el('div', `Converting for ${c.seconds} s`, 'state converting')] : [el('div', 'Nothing to convert', 'note')]));
   $('queue').replaceChildren(...state.queue.slice(0, 8).map(s => el('li', label(s))), ...(state.queued > 8 ? [el('li', `and ${state.queued - 8} more`)] : []));
   $('cancel').disabled = !c && !state.queued;
@@ -197,30 +249,42 @@ async function refresh() {
   const logText = state.log.map(m => `${m.time} ${m.text}`).join('\n');
   if ($('log').textContent !== logText) { $('log').textContent = logText; $('log').scrollTop = 1e6; }
   if (!dirty) fillSettings();
+  markPaths();
+  $('basic').hidden = !state.basicSoundfont;
   if (state.revision !== revision) {
     revision = state.revision;
-    const chosen = $('folder').value || 'all';
-    $('folder').replaceChildren(...state.folders.map(([id, name]) => Object.assign(el('option', name), {value: id})));
-    $('folder').value = state.folders.some(f => f[0] === chosen) ? chosen : 'all';
     await loadSongs();
   }
 }
 
 let typing;
 $('search').oninput = () => { clearTimeout(typing); typing = setTimeout(() => run(loadSongs()), 200); };
-$('folder').onchange = () => run(loadSongs());
 $('rescan').onclick = () => run(post('/api/rescan'));
-$('prepare').onclick = () => run(post('/api/prepare', {q: $('search').value, folder: $('folder').value}));
+$('prepare').onclick = () => {
+  if (found > 50 && !confirm(`Convert ${found} songs? It can take hours and a lot of disk space. Songs that are ready are skipped.`)) return;
+  run(post('/api/prepare', {q: searched()}));
+};
 $('cancel').onclick = () => run(post('/api/cancel'));
 $('stop').onclick = () => run(post('/api/shutdown').then(() => { stopped = true; $('status').textContent = 'Service stopped. Start it again with start.bat.'; }));
-form.oninput = () => { dirty = true; $('saved').textContent = ''; cpuText(); };
+form.oninput = () => { dirty = true; note(''); cpuText(); markPaths(); };
+for (const b of document.querySelectorAll('[data-pick]')) b.onclick = async () => {
+  const field = form[b.dataset.pick];
+  b.disabled = true;
+  note('Choose in the window that has just opened.');
+  try {
+    const {path} = await post('/api/browse/' + b.dataset.pick, {current: field.value});
+    if (path && path !== field.value) { field.value = path; form.oninput(); note('Not saved yet'); }
+    else note('');
+  } catch (err) { note(err.message, true); }
+  b.disabled = false;
+};
 form.onsubmit = async e => {
   e.preventDefault();
   try {
     await post('/api/settings', Object.fromEntries(new FormData(form)));
     dirty = false;
-    $('saved').textContent = 'Saved';
-  } catch (err) { $('saved').textContent = err.message; }
+    note('Saved');
+  } catch (err) { note(err.message, true); }
 };
 refresh();
 setInterval(refresh, 1500);
