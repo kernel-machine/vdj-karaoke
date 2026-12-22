@@ -442,6 +442,16 @@ def limit_cpus(count):
     return cpus
 
 
+def keep_speed(process):
+    """Ask Windows not to slow this process down to save energy, as it does on battery. Its priority and CPUs stay the same."""
+    if os.name != "nt":
+        return
+    set_information = ctypes.windll.kernel32.SetProcessInformation
+    set_information.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_ulong]
+    # ProcessPowerThrottling: version 1, control the execution speed, never throttle it. An older Windows refuses: nothing changes.
+    set_information(int(process._handle), 4, (ctypes.c_ulong * 3)(1, 1, 0), 12)
+
+
 # ---------------------------------------------------------------- rendering
 
 class Cancelled(Exception):
@@ -468,6 +478,7 @@ class Job:
             process = subprocess.Popen([str(find_tool(name) or name), *map(str, cmd[1:])], cwd=self.folder, stdin=subprocess.DEVNULL,
                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=PROCESS_FLAGS)
             self._processes.add(process)
+        keep_speed(process)
         try:
             output = process.communicate(timeout=TOOL_TIMEOUT)[0].decode("utf-8", "replace")
         except subprocess.TimeoutExpired:

@@ -1,4 +1,5 @@
 """Run with:  python -m unittest discover tests"""
+import ctypes
 import hashlib
 import http.client
 import json
@@ -6,6 +7,7 @@ import os
 import re
 import socket
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -181,6 +183,20 @@ class ConvertTest(unittest.TestCase):
         with self.assertRaises(conv.Cancelled):
             job.run([sys.executable, "-c", "import time; time.sleep(30)"])
         self.assertLess(time.monotonic() - started, 10)
+
+    @unittest.skipUnless(os.name == "nt", "Windows only")
+    def test_tools_are_not_slowed_down_to_save_energy(self):
+        process = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE, creationflags=conv.PROCESS_FLAGS)
+        try:
+            conv.keep_speed(process)
+            state = (ctypes.c_ulong * 3)(1, 0, 9)
+            get_information = ctypes.windll.kernel32.GetProcessInformation
+            get_information.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_ulong]
+            if not get_information(int(process._handle), 4, state, 12):
+                self.skipTest("this Windows cannot tell")
+            self.assertEqual(list(state), [1, 1, 0])
+        finally:
+            process.communicate(b"\n")
 
     def test_timings_tell_when_each_tool_ran(self):
         job = conv.Job()
