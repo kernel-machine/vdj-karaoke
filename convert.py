@@ -39,16 +39,19 @@ LOUDNESS = -14.0      # integrated loudness (LUFS), the same for every song
 PROCESS_FLAGS = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
 TOOL_TIMEOUT = 900       # seconds before a stuck tool is stopped
 REPLACE_TIMEOUT = 10     # seconds to wait for a player to close the video that is being rebuilt
-ENCODERS = {
-    "nvenc": ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "23"],
+ENCODERS = {                                     # "auto" takes the first that works
+    "nvenc": ["-c:v", "h264_nvenc", "-preset", "p3", "-cq", "23"],      # p4 took longer for the same picture and size
     "quicksync": ["-c:v", "h264_qsv", "-global_quality", "23"],
     "cpu": ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-threads", "2"],
 }
 PIXEL_FORMATS = {"quicksync": "nv12"}            # yuv420p for the others
 MAX_HARDWARE_JOBS = 4                            # graphics drivers limit how many videos are encoded at once
+JOINING = (65, 68, 84, 126)                       # MIDI controllers: portamento, legato, portamento from, mono
+MAX_SYNTHS = 1                                    # more save under 1 s, but each one loads the instruments again
 GUIDE = ("normal", "low", "off")                  # the instrument that plays the singer's part
 GUIDE_LOW = -15                                   # its loudness against the rest of the music, in LU
 MARK = "Made by VDJ Karaoke"                      # written in every video: only these may ever be deleted
+OUTLINE = "&H00200808"                            # colour around the letters
 CREDITS = re.compile(r"all\s*rights\s*reserved|^\s*(\(c\)|©|copyright)", re.I)
 
 
@@ -80,7 +83,10 @@ def _varlen(d, o):
 
 
 def _read_events(d):
-    """Return (division, tempos, texts, notes, starts, last_tick); all times are in ticks."""
+    """Return (division, tempos, texts, notes, starts, last_tick, joined); all times are in ticks.
+
+    'joined' has the channels in which one note may change how another sounds.
+    """
     if d[:4] == b"RIFF":                         # .rmi: MIDI inside a RIFF container
         d = d[d.index(b"MThd"):]
     if d[:4] != b"MThd":
@@ -88,7 +94,7 @@ def _read_events(d):
     header_size = struct.unpack(">I", d[4:8])[0]
     division = struct.unpack(">H", d[12:14])[0]
     o = 8 + header_size
-    tempos, texts, notes, starts, last_tick = [], [], [], [], 0
+    tempos, texts, notes, starts, last_tick, joined = [], [], [], [], 0, {9}      # drums: one hi-hat stops the other
     while o + 8 <= len(d):
         kind, size = struct.unpack(">4sI", d[o:o + 8])
         o += 8
@@ -129,12 +135,14 @@ def _read_events(d):
                         if command == 9 and d[o + 1]:
                             held[key] = t
                             starts.append((channel, t, o + 1))
+                    elif command == 11 and d[o] in JOINING:
+                        joined.add(channel)
                     o += 1 if command in (12, 13) else 2
         except IndexError:
             pass                                 # truncated track: keep what was read
         last_tick = max(last_tick, t)
         o = end
-    return division, sorted(tempos), texts, notes, starts, last_tick
+    return division, sorted(tempos), texts, notes, starts, last_tick, joined
 
 
 def _make_clock(division, tempos):
@@ -211,7 +219,7 @@ def _decode(b):
 
 
 def read_song(path):
-    division, tempos, texts, notes, starts, last_tick = _read_events(Path(path).read_bytes())
+    division, tempos, texts, notes, starts, last_tick, _ = _read_events(Path(path).read_bytes())
     clock = _make_clock(division, tempos)
     # Words are stored as "lyric" (5) or "text" events (1, typical of .kar): use the richer set.
     by_type = {k: [(t, _decode(b)) for t, m, b in texts if m == k and not b.startswith(b"@")] for k in (1, 5)}
@@ -321,8 +329,13 @@ def _karaoke_tags(line, shown_at):
 
 
 def build_ass(song, artist, title):
-    style = "Arial,{},{},{},&H00200808,&H80000000,1,0,0,0,100,100,0,0,1,{},2,5,30,30,30,1"
-    out = [f"""[Script Info]
+    """Return two ASS files and the set of frames in which the first one changes.
+
+    Drawing text is slow and libass draws all of it again on every frame. So 'still' has everything that seldom changes,
+    with the line being sung as a dark shape, and is drawn only on those frames. 'sung' has just the colours of that line.
+    """
+    style = f"Arial,{{}},{{}},{{}},{OUTLINE},&H80000000,1,0,0,0,100,100,0,0,1,{{}},{{}},5,30,30,30,1"
+    header = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {W}
 PlayResY: {H}
@@ -331,18 +344,26 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding
-Style: Current,{style.format(66, '&H0000D7FF', '&H00FFFFFF', 4)}
-Style: Next,{style.format(50, '&H00D8C8C0', '&H00D8C8C0', 3)}
-Style: Title,{style.format(78, '&H00FFFFFF', '&H00FFFFFF', 4)}
-Style: Artist,{style.format(50, '&H0000D7FF', '&H0000D7FF', 3)}
+Style: Current,{style.format(66, OUTLINE, OUTLINE, 4, 2)}
+Style: Sung,{style.format(66, '&H0000D7FF', '&H00FFFFFF', 0, 0)}
+Style: Next,{style.format(50, '&H00D8C8C0', '&H00D8C8C0', 3, 2)}
+Style: Title,{style.format(78, '&H00FFFFFF', '&H00FFFFFF', 4, 2)}
+Style: Artist,{style.format(50, '&H0000D7FF', '&H0000D7FF', 3, 2)}
 
 [Events]
 Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
-"""]
+"""
+    still, sung, changes = [header], [header], set()
 
-    def add(a, b, style_name, text, layer=0):
+    def add(a, b, style_name, text, layer=0, moving=(0, 0)):
+        """'moving' is for how many seconds the text moves or fades, after it appears and before it goes."""
         if b - a >= 0.02:
-            out.append(f"Dialogue: {layer},{_timestamp(a)},{_timestamp(b)},{style_name},,0,0,0,,{text}\n")
+            when = f"Dialogue: {layer},{_timestamp(a)},{_timestamp(b)}"
+            still.append(f"{when},{style_name},,0,0,0,,{text}\n")
+            if style_name == "Current":
+                sung.append(f"{when},Sung,,0,0,0,,{text}\n")
+            for start, end in ((a, a + moving[0]), (b - moving[1], b)):      # one frame more on each side, for the rounding
+                changes.update(range(max(0, math.floor(start * FPS) - 1), math.ceil(end * FPS) + 2))
 
     lines = song.lines
     n = len(lines)
@@ -362,8 +383,8 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
 
     title_end = max(0.0, begin[0] - 0.2) if n else song.duration
     if title_end > 1:
-        add(0, title_end, "Title", f"{{\\pos({W // 2},320)\\fad(400,300)}}{_escape(title)}")
-        add(0, title_end, "Artist", f"{{\\pos({W // 2},430)\\fad(400,300)}}{_escape(artist)}")
+        add(0, title_end, "Title", f"{{\\pos({W // 2},320)\\fad(400,300)}}{_escape(title)}", moving=(0.4, 0.3))
+        add(0, title_end, "Artist", f"{{\\pos({W // 2},430)\\fad(400,300)}}{_escape(artist)}", moving=(0.4, 0.3))
 
     x = W // 2
     rows = (270, 400, 490)
@@ -371,19 +392,20 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
         new_block = i == 0 or begin[i] > finish[i - 1] + 0.01
         fade = "\\fad(250,0)" if new_block else ""
         motion = f"{fade}\\pos({x},{rows[0]})" if new_block else f"\\move({x},{rows[0] + 45},{x},{rows[0]},0,150)"
-        add(begin[i], finish[i], "Current", f"{{{motion}}}{_karaoke_tags(line, begin[i])}", 1)
+        moving = (0.25 if new_block else 0.15, 0)
+        add(begin[i], finish[i], "Current", f"{{{motion}}}{_karaoke_tags(line, begin[i])}", 1, moving)
         # The next two lines, as long as they belong to the same block.
         for k in (1, 2):
             if i + k >= n or any(begin[j] > finish[j - 1] + 0.01 for j in range(i + 1, i + k + 1)):
                 break
             text = _escape("".join(s.text for s in lines[i + k]).strip())
-            add(begin[i], finish[i], "Next", f"{{{fade}\\pos({x},{rows[k]})}}{text}")
+            add(begin[i], finish[i], "Next", f"{{{fade}\\pos({x},{rows[k]})}}{text}", moving=moving)
         if new_block:                            # countdown before the singer comes in
             start = line[0].start
             for k in (3, 2, 1):
                 if start - k >= begin[i]:
                     add(start - k, start - k + 1, "Artist", f"{{\\pos({x},170)}}{' '.join('●' * k)}")
-    return "".join(out)
+    return "".join(still), "".join(sung), changes
 
 
 # ---------------------------------------------------------------- CPU budget
@@ -420,6 +442,16 @@ def limit_cpus(count):
     return cpus
 
 
+def keep_speed(process):
+    """Ask Windows not to slow this process down to save energy, as it does on battery. Its priority and CPUs stay the same."""
+    if os.name != "nt":
+        return
+    set_information = ctypes.windll.kernel32.SetProcessInformation
+    set_information.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_ulong]
+    # ProcessPowerThrottling: version 1, control the execution speed, never throttle it. An older Windows refuses: nothing changes.
+    set_information(int(process._handle), 4, (ctypes.c_ulong * 3)(1, 1, 0), 12)
+
+
 # ---------------------------------------------------------------- rendering
 
 class Cancelled(Exception):
@@ -432,17 +464,21 @@ class Job:
     def __init__(self):
         self.folder = None
         self.cancelled = False
+        self.steps = []                          # (what, start, end) of each tool, in seconds
+        self._started = time.monotonic()
         self._processes = set()
         self._lock = threading.Lock()
 
     def run(self, cmd):
         name = cmd[0]
+        start = time.monotonic()
         with self._lock:
             if self.cancelled:
                 raise Cancelled()
             process = subprocess.Popen([str(find_tool(name) or name), *map(str, cmd[1:])], cwd=self.folder, stdin=subprocess.DEVNULL,
                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=PROCESS_FLAGS)
             self._processes.add(process)
+        keep_speed(process)
         try:
             output = process.communicate(timeout=TOOL_TIMEOUT)[0].decode("utf-8", "replace")
         except subprocess.TimeoutExpired:
@@ -456,7 +492,12 @@ class Job:
             raise Cancelled()
         if process.returncode:
             raise RuntimeError(f"{name} failed (exit code {process.returncode}): {output.strip()[-600:]}")
+        self.steps.append((f"{name} {Path(cmd[-1]).name}", start - self._started, time.monotonic() - self._started))
         return output
+
+    def timings(self):
+        """When each tool started and ended, to see what a slow conversion waits for."""
+        return ", ".join(f"{what} {a:.1f}-{b:.1f}" for what, a, b in sorted(self.steps, key=lambda step: step[1]))
 
     def cancel(self):
         with self._lock:
@@ -496,13 +537,45 @@ def find_soundfont():
     return next((f for folder in (BASE, BASIC_SOUNDFONT) for f in sorted(folder.glob("*.sf[23]"))), None)
 
 
+def split_notes(data, parts):
+    """The MIDI file as several ones that sound the same when they are played together, for more than one synthesizer."""
+    data = data[data.index(b"MThd"):]
+    *_, starts, _, joined = _read_events(data)
+    channels = {}
+    for channel, _, position in starts:
+        key = None if channel in joined else data[position - 1]      # the same note again stops the one before
+        channels.setdefault(channel, {}).setdefault(key, set()).add(position)
+    groups = [set() for _ in range(max(1, min(parts, len(starts) // 200)))]
+    # Share out each channel: a few long notes of one instrument may cost more than all the others.
+    for keys in sorted(channels.values(), key=lambda keys: -sum(map(len, keys.values()))):
+        share = [0] * len(groups)
+        for positions in sorted(keys.values(), key=len, reverse=True):
+            i = min(range(len(groups)), key=lambda i: (share[i], len(groups[i])))
+            share[i] += len(positions)
+            groups[i] |= positions
+    everything = set().union(*groups)
+    return [silence(data, everything - group) for group in groups]
+
+
 def _synthesize(job, name, sf2, cpus):
     """Play NAME.mid into NAME.wav and return its loudness."""
-    job.run(["fluidsynth", "-ni", "-o", "synth.dynamic-sample-loading=1", "-o", "synth.lock-memory=0", "-o", f"synth.cpu-cores={min(4, cpus)}",
-             "-g", "0.4", "-r", "48000", "-O", "float", "-T", "wav", "-F", f"{name}.wav", sf2, f"{name}.mid"])
-    if not (job.folder / f"{name}.wav").exists():
-        raise RuntimeError("FluidSynth produced no audio")
-    log = job.run(["ffmpeg", "-hide_banner", "-nostats", "-i", f"{name}.wav", "-af", "ebur128=framelog=quiet", "-f", "null", "-"])
+    def play(part):
+        job.run(["fluidsynth", "-ni", "-o", "synth.dynamic-sample-loading=1", "-o", "synth.lock-memory=0", "-o", "synth.cpu-cores=1",
+                 "-g", "0.4", "-r", "48000", "-O", "float", "-T", "wav", "-F", f"{part}.wav", sf2, f"{part}.mid"])
+        if not (job.folder / f"{part}.wav").exists():
+            raise RuntimeError("FluidSynth produced no audio")
+
+    # With more than one synthesizer each plays a part of the notes: one alone uses little more than one CPU.
+    parts = []
+    for i, data in enumerate(split_notes((job.folder / f"{name}.mid").read_bytes(), min(MAX_SYNTHS, cpus))):
+        parts.append(f"{name}{i}")
+        (job.folder / f"{name}{i}.mid").write_bytes(data)
+    with ThreadPoolExecutor(len(parts)) as pool:
+        list(pool.map(play, parts))
+    log = job.run(["ffmpeg", "-hide_banner", "-nostats", "-y", *(x for part in parts for x in ("-i", f"{part}.wav")), "-filter_complex",
+                   f"amix=inputs={len(parts)}:normalize=0,ebur128=framelog=quiet", "-c:a", "pcm_f32le", f"{name}.wav"])
+    for part in parts:
+        (job.folder / f"{part}.wav").unlink()
     levels = re.findall(r"I:\s+(-?[\d.]+) LUFS", log)
     return float(levels[-1]) if levels else -70
 
@@ -512,14 +585,18 @@ def _render_audio(job, source, song, sf2, cpus, guide):
     if not song.others:
         guide = "normal"                         # the melody is all there is
     (job.folder / "a.mid").write_bytes(silence(data, () if guide == "normal" else song.guide))
-    level = _synthesize(job, "a", sf2, cpus)
+    apart = guide == "low" and song.guide
+    if apart:
+        # On its own, because files differ by 20 dB in how loud it is. One that is already soft stays as it is.
+        (job.folder / "g.mid").write_bytes(silence(data, song.others))
+    with ThreadPoolExecutor(2) as pool:
+        guide_level = pool.submit(_synthesize, job, "g", sf2, 1) if apart else None
+        level = _synthesize(job, "a", sf2, cpus)
     if level <= -60:
         raise RuntimeError("the generated audio is silent")
     inputs, mix = ["-i", "a.wav"], "[0:a]"
-    if guide == "low" and song.guide:
-        # On its own, because files differ by 20 dB in how loud it is. One that is already soft stays as it is.
-        (job.folder / "g.mid").write_bytes(silence(data, song.others))
-        gain = min(0, level + GUIDE_LOW - _synthesize(job, "g", sf2, cpus))
+    if apart:
+        gain = min(0, level + GUIDE_LOW - guide_level.result())
         inputs += ["-i", "g.wav"]
         mix = f"[1:a]volume={gain:.2f}dB[g];[0:a][g]amix=inputs=2:normalize=0,"
     job.run(["ffmpeg", "-v", "error", "-y", *inputs, "-filter_complex",
@@ -545,39 +622,62 @@ def encoder_works(encoder):
 
 def choose_encoder(wanted, works=encoder_works):
     """Resolve 'auto' and replace unavailable hardware with the CPU."""
-    if wanted == "cpu":
-        return "cpu"
-    encoder = "nvenc" if wanted == "auto" else wanted
-    if works(encoder):
-        return encoder
-    if wanted != "auto":
-        log.warning("%s is not available on this computer: using the CPU", encoder)
+    if wanted == "auto":
+        return next((name for name in ENCODERS if name == "cpu" or works(name)), "cpu")
+    if wanted == "cpu" or works(wanted):
+        return wanted
+    log.warning("%s is not available on this computer: using the CPU", wanted)
     return "cpu"
 
 
-def _render_segment(job, i, first_frame, frames, encoder):
-    # Convert the still background once, before looping it, instead of on every frame.
+def _sum(terms):
+    """Add expressions two by two: ffmpeg refuses 'a+b+c...' with more than about 100 of them, which it nests in each other."""
+    half = len(terms) // 2
+    return f"({_sum(terms[:half])}+{_sum(terms[half:])})" if half else terms[0]
+
+
+def _select(changes, first_frame, frames, most=400):
+    """Expression for ffmpeg's select filter: the frames of this segment in which the still text changes, or a few more."""
+    # The first starts the segment and the last ends it: without the last one ffmpeg would wait for another forever.
+    wanted = sorted({0, frames - 1} | {n - first_frame for n in changes if first_frame <= n < first_frame + frames})
+    gap = 1
+    while True:
+        runs = []
+        for n in wanted:
+            if runs and n - runs[-1][1] <= gap:
+                runs[-1][1] = n
+            else:
+                runs.append([n, n])
+        if len(runs) <= most:                    # Windows limits the length of a command
+            return _sum([f"between(n,{a},{b})" for a, b in runs])
+        gap *= 2
+
+
+def _render_segment(job, i, first_frame, frames, encoder, changes):
+    # Convert the still background once, before looping it, instead of on every frame. An image has a time base of 1/25:
+    # without settb the times would be rounded to 25 frames per second. 'fps' repeats the still text without drawing it again.
     job.run(["ffmpeg", "-v", "error", "-y", "-i", "bg.png", "-vf",
-             f"format=yuv420p,loop=-1:1:0,setpts=(N+{first_frame})/{FPS}/TB,ass=t.ass,setpts=N/{FPS}/TB,"
+             f"format=yuv420p,loop={frames - 1}:1:0,settb=1/{FPS},setpts=N+{first_frame},"
+             f"select='{_select(changes, first_frame, frames)}',ass=still.ass,fps={FPS},ass=sung.ass,setpts=N,"
              f"format={PIXEL_FORMATS.get(encoder, 'yuv420p')}",
              "-frames:v", frames, "-r", FPS, *ENCODERS[encoder], "-g", FPS, f"v{i}.mp4"])
 
 
-def _render_video(job, duration, cpus, encoder):
+def _render_video(job, duration, cpus, encoder, changes):
     """Render the segments in parallel and return how many there are."""
     total = round(duration * FPS)
     parts = max(1, min(8 if encoder == "cpu" else MAX_HARDWARE_JOBS, cpus, total // (FPS * 10)))
     bounds = [total * i // parts for i in range(parts + 1)]
     try:
         with ThreadPoolExecutor(parts) as pool:
-            for segment in [pool.submit(_render_segment, job, i, bounds[i], bounds[i + 1] - bounds[i], encoder) for i in range(parts)]:
+            for segment in [pool.submit(_render_segment, job, i, bounds[i], bounds[i + 1] - bounds[i], encoder, changes) for i in range(parts)]:
                 segment.result()
     except RuntimeError as e:
         if encoder == "cpu":
             raise
         # Start over: segments from different encoders cannot be joined without re-encoding.
         log.warning("%s failed, retrying on the CPU: %s", encoder, e)
-        return _render_video(job, duration, cpus, "cpu")
+        return _render_video(job, duration, cpus, "cpu", changes)
     return parts
 
 
@@ -675,11 +775,13 @@ def convert(source, output, sf2, cpus, encoder="cpu", job=None, guide="low", art
     partial = output.with_name(output.stem + ".partial.mp4")
     with tempfile.TemporaryDirectory(prefix="karaoke-", ignore_cleanup_errors=True) as t:
         job.folder = Path(t)
-        (job.folder / "t.ass").write_text(build_ass(song, artist, title), encoding="utf-8")
+        still, sung, changes = build_ass(song, artist, title)
+        (job.folder / "still.ass").write_text(still, encoding="utf-8")
+        (job.folder / "sung.ass").write_text(sung, encoding="utf-8")
         _render_background(job)
         with ThreadPoolExecutor(1) as pool:
             audio = pool.submit(_render_audio, job, source, song, sf2, cpus, guide)
-            parts = _render_video(job, song.duration, cpus, encoder)
+            parts = _render_video(job, song.duration, cpus, encoder, changes)
             audio.result()
         (job.folder / "l.txt").write_text("".join(f"file v{i}.mp4\n" for i in range(parts)))
         try:
@@ -689,6 +791,8 @@ def convert(source, output, sf2, cpus, encoder="cpu", job=None, guide="low", art
             _publish(job, partial, output, source_time)
         finally:
             partial.unlink(missing_ok=True)
+    log.info("steps of %s, %d CPUs, %s, SoundFont of %.0f MB: %s", source.stem, cpus, encoder,
+             sf2.stat().st_size / 1e6 if sf2 else 0, job.timings())
     return song
 
 
@@ -700,7 +804,7 @@ def main():
     p.add_argument("--output", type=Path, default=BASE / "Karaoke Videos")
     p.add_argument("--sf2", type=Path, help="SoundFont to use (default: the first .sf2 in this folder)")
     p.add_argument("--force", action="store_true", help="rebuild videos that already exist")
-    p.add_argument("--encoder", choices=["auto", *ENCODERS], default="auto", help="video encoder (default: auto, NVENC if available, else CPU)")
+    p.add_argument("--encoder", choices=["auto", *ENCODERS], default="auto", help="video encoder (default: auto, the first available of NVENC, Quick Sync and CPU)")
     p.add_argument("--guide", choices=GUIDE, default="low", help="level of the melody that doubles the singer (default: low)")
     p.add_argument("--cpus", type=int, default=4, help="logical CPUs to use, least powerful first (default: 4)")
     p.add_argument("--fast", action="store_true", help="use every CPU; do not run this during a live set")

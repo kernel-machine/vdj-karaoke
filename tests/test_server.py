@@ -1,10 +1,13 @@
 """Run with:  python -m unittest discover tests"""
+import ctypes
 import hashlib
 import http.client
 import json
 import os
+import re
 import socket
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -140,6 +143,39 @@ class ConvertTest(unittest.TestCase):
                         self.assertIsNone(conv.find_tool("ffmpeg"))
                     self.assertEqual(conv.find_tool("fluidsynth"), "x.exe")
 
+    def test_still_text_is_drawn_only_when_it_changes(self):
+        lines = [[conv.Syllable(5 + 3 * i + k * 0.5, f"la{k} ", 5.4 + 3 * i + k * 0.5) for k in range(5)] for i in range(4)]
+        still, sung, changes = conv.build_ass(conv.Song(20, lines), "Artist", "Title")
+        self.assertEqual((still.count(",Current,,"), sung.count(",Sung,,"), sung.count(",Next,,")), (4, 4, 0))
+        self.assertLess(len(changes), 20 * conv.FPS / 2)
+
+        def chosen(expression):
+            return {n for a, b in re.findall(r"between\(n,(\d+),(\d+)\)", expression) for n in range(int(a), int(b) + 1)}
+
+        # A segment starts and ends with a frame of its own: without the last one ffmpeg never stops.
+        self.assertEqual(chosen(conv._select({5, 100, 101, 300}, 100, 50)), {0, 1, 49})
+        self.assertEqual(chosen(conv._select(set(), 0, 1)), {0})
+        many = set(range(0, 9000, 3))
+        short = conv._select(many, 0, 9000, most=50)
+        self.assertLessEqual(short.count("between"), 50)
+        self.assertLessEqual(many, chosen(short))
+        depth = max(sum((c == "(") - (c == ")") for c in short[:i]) for i in range(len(short)))
+        self.assertLess(depth, 10)               # ffmpeg refuses expressions that are nested too much
+
+    def test_split_notes_plays_each_note_once(self):
+        def track(channel, controller=b""):
+            return controller + b"".join(bytes([0, 0x90 | channel, 40 + i % 30, 90, 10, 0x80 | channel, 40 + i % 30, 0]) for i in range(300))
+
+        def notes(data):
+            return [(channel, tick, data[position - 1]) for channel, tick, position in conv._read_events(data)[4]]
+
+        body = track(0) + track(1, bytes([0, 0xB1, 126, 0])) + track(9) + b"\0\xff\x2f\0"
+        data = b"MThd" + struct.pack(">IHHH", 6, 0, 1, 480) + b"MTrk" + struct.pack(">I", len(body)) + body
+        parts = [notes(part) for part in conv.split_notes(data, 4)]
+        self.assertEqual(sorted(n for part in parts for n in part), sorted(notes(data)))
+        self.assertEqual([sum(any(n[0] == channel for n in part) for part in parts) for channel in (0, 1, 9)], [4, 1, 1])
+        self.assertEqual(conv.split_notes(data, 1), [data])
+
     def test_cancel_stops_a_running_tool(self):
         job = conv.Job()
         threading.Timer(0.5, job.cancel).start()
@@ -147,6 +183,42 @@ class ConvertTest(unittest.TestCase):
         with self.assertRaises(conv.Cancelled):
             job.run([sys.executable, "-c", "import time; time.sleep(30)"])
         self.assertLess(time.monotonic() - started, 10)
+
+    @unittest.skipUnless(os.name == "nt", "Windows only")
+    def test_tools_are_not_slowed_down_to_save_energy(self):
+        process = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE, creationflags=conv.PROCESS_FLAGS)
+        try:
+            conv.keep_speed(process)
+            state = (ctypes.c_ulong * 3)(1, 0, 9)
+            get_information = ctypes.windll.kernel32.GetProcessInformation
+            get_information.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_ulong]
+            if not get_information(int(process._handle), 4, state, 12):
+                self.skipTest("this Windows cannot tell")
+            self.assertEqual(list(state), [1, 1, 0])
+        finally:
+            process.communicate(b"\n")
+
+    def test_automatic_encoder_prefers_the_hardware(self):
+        def chosen(wanted, *available):
+            return conv.choose_encoder(wanted, lambda name: name in available)
+
+        self.assertEqual(chosen("auto", "nvenc", "quicksync"), "nvenc")
+        self.assertEqual(chosen("auto", "quicksync"), "quicksync")
+        self.assertEqual(chosen("auto"), "cpu")
+        self.assertEqual(chosen("cpu", "nvenc", "quicksync"), "cpu")
+        with self.assertLogs(conv.log, "WARNING"):       # what the user chose is not replaced by other hardware
+            self.assertEqual(chosen("nvenc", "quicksync"), "cpu")
+
+    def test_timings_tell_when_each_tool_ran(self):
+        job = conv.Job()
+        job.run([sys.executable, "-c", "import time; time.sleep(0.3)", "v0.mp4"])
+        with self.assertRaises(RuntimeError):
+            job.run([sys.executable, "-c", "raise SystemExit(1)", "broken.wav"])
+        (what, start, end), = job.steps          # a tool that failed is not a step
+        self.assertTrue(what.endswith(" v0.mp4"))
+        self.assertGreaterEqual(end - start, 0.3)
+        job.steps = [("second", 2, 3.04), ("first", 0, 2.5)]
+        self.assertEqual(job.timings(), "first 0.0-2.5, second 2.0-3.0")
 
 
 class VideoFileTest(unittest.TestCase):

@@ -50,11 +50,65 @@ videos. It is meant for public release.
 - VirtualDJ Pro (2026-12) loads a video with one plain GET, without ranges, and shows "Downloading N%" from the bytes
   received against Content-Length. `live.py` uses that to show the conversion; a connection closed early is the only way
   to report a failure there, so a song that failed before is answered the old way, with the reason.
+- Playing a song while it is still being converted: the author decided against it. VirtualDJ starts a cloud video early if its index comes first
+  (their CloudDrive FAQ; not tried with a plugin), but ours is known only at the end, and the loudness needs the whole song. It would save
+  about 2.5 s of 6.5 for Sandra.mid (an estimate), and a conversion that fails would stop the music in front of the audience.
 - The plugin needs the Microsoft C++ ABI: MinGW lays out the SDK's virtual destructor differently.
 - `get_tools.py` pins the SHA-256 of ffmpeg, FluidSynth and the basic SoundFont, MuseScore General (MIT).
   GeneralUser GS was left out: its author asks not to link to the file directly. They are downloaded from their publishers, not
   redistributed; an ffmpeg already on PATH is used only if it has what a conversion needs
   (`FFMPEG_NEEDS`): other programs leave old or reduced ones there.
+- libass draws and blends all the text again on every frame, even when nothing moves: the lines that were still took half the
+  time. `build_ass` therefore makes two files: `still.ass` is drawn only on the frames where it changes, and `sung.ass` has
+  just the colours of the line being sung. Making the frames is about 4 times faster, and they look the same.
+- An image input has a time base of 1/25: without `settb` the colours advanced at 25 frames per second in a 30 fps video.
+- ffmpeg 9.1 refuses an expression with more than about 100 terms added in a row ("Cannot allocate memory"): add them in pairs.
+- With fast video, FluidSynth is what a conversion waits for, and its `synth.cpu-cores` hardly helps. `split_notes` shares the
+  notes of every channel among several FluidSynths. Channels with drums, mono, legato or portamento stay whole.
+  `MAX_SYNTHS` is 1 all the same, to save memory: see the i7-13700H below. The measurements before that decision used 4.
+- Measured on a Ryzen 9 3900XT with an RTX 3060 Ti (2026-12-22; Sandra.mid, 209 s, a 2 GB SoundFont on another drive, `--cpus 10`,
+  medians of 3). This Ryzen has no E-cores; the i7-13700H is below:
+  - With the SoundFont in the Windows file cache NVENC itself was the limit: 1 to 4 jobs took the same 7.2 s and 6-8 were slower.
+    Preset p3 instead of p4 took 5.6 s, with the same SSIM and size (total 7.4-7.5 to 6.2-6.6 s). p1 and p2 made files 16% larger
+    and saved nothing more, because the sound then ends last.
+  - The first conversion after the SoundFont leaves the cache took 10.6 s with either preset: FluidSynth waits 5 s for the drive.
+  - `MAX_SYNTHS` 1/2/4/8 finished the synthesis in 4.4/3.5/3.3/3.9 s; 8 used twice the CPU time of 4.
+  - `--cpus` 4/8/10/20 with NVENC p4: 10.7/7.6/7.4/7.6 s. The CPU encoder with 4/10/20: 18.8/10.7/9.2 s and 3-5 times the CPU time.
+  - Normal priority changed nothing on an idle computer. Writing the temporary WAV files cost at most 0.4 s, antivirus included.
+  - 10 CPUs are 5 cores with both their threads. One thread on each of 10 cores saved 0.6 s, but would leave VirtualDJ only
+    2 free cores: not done.
+- Measured on a Dell XPS 15 9530, i7-13700H with an RTX 4050 Laptop (2026-12-22; same song and SoundFont size, on the NVMe SSD, `--cpus 10`,
+  Balanced plan, ffmpeg 8.0, medians of 3):
+  - Battery was why a conversion took 26-37 s. `main` with Quick Sync: 11.4 s on mains, 27.7 s on battery (32-37 s from the service),
+    where Windows uses the "best power efficiency" mode and the CPU ran at about 60% of its base speed instead of 140%.
+  - On battery Windows also slows down processes of low priority (EcoQoS). `keep_speed` opts the tools out: 20.5 to 15.6 s with NVENC,
+    with the same priority and CPUs. It gained nothing with Quick Sync (22-23 s). Some minutes after unplugging it got worse: the first
+    conversions took 16 s without it. Normal priority gave 19.8 s against 22.1. On mains `keep_speed`
+    changes nothing (6.6 and 6.8 s), and the author plays on mains.
+  - On mains: NVENC 9.3 s on `main` and 6.9 s with this branch; Quick Sync 11.4 and 11.8 s, because the video is the limit there.
+    With NVENC the AAC encoder ends last: it has one thread, 2.0 s on a P-core and 3.6 s on an E-core. Pinning it to the P-core gained nothing.
+  - 10 CPUs are the 8 E-cores and both threads of one P-core. Only E-cores 9.2 s, 10 threads of P-cores 5.8 s: it would take them from
+    VirtualDJ, so not done. `--cpus` 4/8/10/20: 10.7/9.0/7.0/5.5 s.
+  - `MAX_SYNTHS` 1/2/4/8: 7.4/6.9/6.8/7.9 s. `MAX_HARDWARE_JOBS` 1/2/4: 8.3/7.0/6.8 s. p3 and p4: 6.8 and 7.0 s. CPU encoder: 10.2 s.
+  - Every FluidSynth loads the instruments again. NVENC, whole conversion: `main` 8.8 s, 33 CPU seconds and 1.8 GB more memory in use at the
+    peak; this branch with `MAX_SYNTHS` 1: 7.3 s, 20 and 1.8 GB; 2: 6.8 s, 22 and 2.3 GB; 4: 6.8 s, 26 and 3.3 GB. So it is 1. With it the
+    sound differs from that of `main` by as much as two conversions of `main` do (38 dB below the music), with the same loudness and peak.
+  - Neither normal priority (6.8 s) nor a SoundFont out of the file cache made a difference on mains.
+  - Quick Sync with `-preset veryfast`: 11.8 to 10.5 s on mains, nothing on battery, SSIM 0.9998, files 1% larger. Not done.
+  - NVENC against Quick Sync, whole conversion with AAC: 6.7 and 11.9 s, 26 and 41 CPU seconds (video alone 10 and 21), 3.3 and 3.1 GB more
+    memory in use at the peak, 2.4 GB of it FluidSynth. NVENC also takes 450 MB on the graphics card. Video of 10.2 and 5.7 MB, SSIM 0.9995
+    and 0.9984. The CPU ran at 140% of its base speed with Quick Sync and 165% with NVENC: the integrated GPU probably shares its power.
+  - Audio codecs, decided by the author: AAC stays as it is. FLAC takes 0.6 s instead of 2.6-3.5 s (4.9 s in all with NVENC p1), but each
+    video is 15 MB larger. AAC in 4 parallel pieces saved 1 s (7.0 to 6.0 s) with the same size, sync and signal-to-noise ratio (33.3 and
+    33.4 dB): refused, to take no risk with the sound. AC-3 448k is as quick as FLAC and 5 MB larger than AAC; not tried in VirtualDJ.
+    None of ffmpeg's audio encoders tried has threads.
+  - NVENC p3 with `-cq 28` instead of 23 would make the video about 25% smaller (SSIM 0.9992 against 0.9995): not done.
+  - Drawing the frames takes only 1.9 s: NVENC is the limit of the video. After a pause of some seconds p3 took about 1 s more than p1.
+    HEVC p1 saved 0.2 s more in all, lossless H.264 0.1 s with larger files. No B-frames, AV1 and the CPU codecs were not better.
+  - After some minutes of continuous conversions the CPU fell to its base speed (7-9 s instead of 5-7): pause between measurements.
+- Faster x264 presets saved at most 10% of the encoding time and often made larger files.
 - ffmpeg's default AAC coder took longer than the whole video; `-aac_coder fast` fixed it.
-- Quick Sync saved little CPU on an i7-13700H (7-20%, against 36-56% with NVENC).
+- `auto` tries NVENC, Quick Sync and the CPU in this order. Quick Sync was left out while drawing the text took most of the CPU time (it
+  saved 7-20% on an i7-13700H). Since `still.ass` it saves 40%: 40 CPU seconds against 68 for Sandra.mid, 12.0 s against 9.6. Not tried on
+  a computer without NVIDIA, where VirtualDJ would use the same Intel graphics.
 - Drawing text on the GPU with libplacebo was not clearly faster than libass on the CPU.
