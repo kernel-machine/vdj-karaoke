@@ -59,6 +59,9 @@ videos. It is meant for public release.
   time. `build_ass` therefore makes two files: `still.ass` is drawn only on the frames where it changes, and `sung.ass` has
   just the colours of the line being sung. Making the frames is about 4 times faster, and they look the same.
 - An image input has a time base of 1/25: without `settb` the colours advanced at 25 frames per second in a 30 fps video.
+- ffmpeg 9.1 refuses an expression with more than about 100 terms added in a row ("Cannot allocate memory"): add them in pairs.
+- With fast video, FluidSynth is what a conversion waits for, and its `synth.cpu-cores` hardly helps. `split_notes` shares the
+  notes of every channel among several FluidSynths. Channels with drums, mono, legato or portamento stay whole.
 - Faster x264 presets saved at most 10% of the encoding time and often made larger files.
 - ffmpeg's default AAC coder took longer than the whole video; `-aac_coder fast` fixed it.
 - Quick Sync saved little CPU on an i7-13700H (7-20%, against 36-56% with NVENC).

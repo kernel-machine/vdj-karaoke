@@ -46,6 +46,8 @@ ENCODERS = {
 }
 PIXEL_FORMATS = {"quicksync": "nv12"}            # yuv420p for the others
 MAX_HARDWARE_JOBS = 4                            # graphics drivers limit how many videos are encoded at once
+JOINING = (65, 68, 84, 126)                       # MIDI controllers: portamento, legato, portamento from, mono
+MAX_SYNTHS = 4                                    # each one loads the instruments again
 GUIDE = ("normal", "low", "off")                  # the instrument that plays the singer's part
 GUIDE_LOW = -15                                   # its loudness against the rest of the music, in LU
 MARK = "Made by VDJ Karaoke"                      # written in every video: only these may ever be deleted
@@ -81,7 +83,10 @@ def _varlen(d, o):
 
 
 def _read_events(d):
-    """Return (division, tempos, texts, notes, starts, last_tick); all times are in ticks."""
+    """Return (division, tempos, texts, notes, starts, last_tick, joined); all times are in ticks.
+
+    'joined' has the channels in which one note may change how another sounds.
+    """
     if d[:4] == b"RIFF":                         # .rmi: MIDI inside a RIFF container
         d = d[d.index(b"MThd"):]
     if d[:4] != b"MThd":
@@ -89,7 +94,7 @@ def _read_events(d):
     header_size = struct.unpack(">I", d[4:8])[0]
     division = struct.unpack(">H", d[12:14])[0]
     o = 8 + header_size
-    tempos, texts, notes, starts, last_tick = [], [], [], [], 0
+    tempos, texts, notes, starts, last_tick, joined = [], [], [], [], 0, {9}      # drums: one hi-hat stops the other
     while o + 8 <= len(d):
         kind, size = struct.unpack(">4sI", d[o:o + 8])
         o += 8
@@ -130,12 +135,14 @@ def _read_events(d):
                         if command == 9 and d[o + 1]:
                             held[key] = t
                             starts.append((channel, t, o + 1))
+                    elif command == 11 and d[o] in JOINING:
+                        joined.add(channel)
                     o += 1 if command in (12, 13) else 2
         except IndexError:
             pass                                 # truncated track: keep what was read
         last_tick = max(last_tick, t)
         o = end
-    return division, sorted(tempos), texts, notes, starts, last_tick
+    return division, sorted(tempos), texts, notes, starts, last_tick, joined
 
 
 def _make_clock(division, tempos):
@@ -212,7 +219,7 @@ def _decode(b):
 
 
 def read_song(path):
-    division, tempos, texts, notes, starts, last_tick = _read_events(Path(path).read_bytes())
+    division, tempos, texts, notes, starts, last_tick, _ = _read_events(Path(path).read_bytes())
     clock = _make_clock(division, tempos)
     # Words are stored as "lyric" (5) or "text" events (1, typical of .kar): use the richer set.
     by_type = {k: [(t, _decode(b)) for t, m, b in texts if m == k and not b.startswith(b"@")] for k in (1, 5)}
@@ -511,13 +518,45 @@ def find_soundfont():
     return next((f for folder in (BASE, BASIC_SOUNDFONT) for f in sorted(folder.glob("*.sf[23]"))), None)
 
 
+def split_notes(data, parts):
+    """The MIDI file as several ones that sound the same when they are played together, for more than one synthesizer."""
+    data = data[data.index(b"MThd"):]
+    *_, starts, _, joined = _read_events(data)
+    channels = {}
+    for channel, _, position in starts:
+        key = None if channel in joined else data[position - 1]      # the same note again stops the one before
+        channels.setdefault(channel, {}).setdefault(key, set()).add(position)
+    groups = [set() for _ in range(max(1, min(parts, len(starts) // 200)))]
+    # Share out each channel: a few long notes of one instrument may cost more than all the others.
+    for keys in sorted(channels.values(), key=lambda keys: -sum(map(len, keys.values()))):
+        share = [0] * len(groups)
+        for positions in sorted(keys.values(), key=len, reverse=True):
+            i = min(range(len(groups)), key=lambda i: (share[i], len(groups[i])))
+            share[i] += len(positions)
+            groups[i] |= positions
+    everything = set().union(*groups)
+    return [silence(data, everything - group) for group in groups]
+
+
 def _synthesize(job, name, sf2, cpus):
     """Play NAME.mid into NAME.wav and return its loudness."""
-    job.run(["fluidsynth", "-ni", "-o", "synth.dynamic-sample-loading=1", "-o", "synth.lock-memory=0", "-o", f"synth.cpu-cores={min(4, cpus)}",
-             "-g", "0.4", "-r", "48000", "-O", "float", "-T", "wav", "-F", f"{name}.wav", sf2, f"{name}.mid"])
-    if not (job.folder / f"{name}.wav").exists():
-        raise RuntimeError("FluidSynth produced no audio")
-    log = job.run(["ffmpeg", "-hide_banner", "-nostats", "-i", f"{name}.wav", "-af", "ebur128=framelog=quiet", "-f", "null", "-"])
+    def play(part):
+        job.run(["fluidsynth", "-ni", "-o", "synth.dynamic-sample-loading=1", "-o", "synth.lock-memory=0", "-o", "synth.cpu-cores=1",
+                 "-g", "0.4", "-r", "48000", "-O", "float", "-T", "wav", "-F", f"{part}.wav", sf2, f"{part}.mid"])
+        if not (job.folder / f"{part}.wav").exists():
+            raise RuntimeError("FluidSynth produced no audio")
+
+    # Several synthesizers with a part of the notes each: one alone uses little more than one CPU.
+    parts = []
+    for i, data in enumerate(split_notes((job.folder / f"{name}.mid").read_bytes(), min(MAX_SYNTHS, cpus))):
+        parts.append(f"{name}{i}")
+        (job.folder / f"{name}{i}.mid").write_bytes(data)
+    with ThreadPoolExecutor(len(parts)) as pool:
+        list(pool.map(play, parts))
+    log = job.run(["ffmpeg", "-hide_banner", "-nostats", "-y", *(x for part in parts for x in ("-i", f"{part}.wav")), "-filter_complex",
+                   f"amix=inputs={len(parts)}:normalize=0,ebur128=framelog=quiet", "-c:a", "pcm_f32le", f"{name}.wav"])
+    for part in parts:
+        (job.folder / f"{part}.wav").unlink()
     levels = re.findall(r"I:\s+(-?[\d.]+) LUFS", log)
     return float(levels[-1]) if levels else -70
 
@@ -527,14 +566,18 @@ def _render_audio(job, source, song, sf2, cpus, guide):
     if not song.others:
         guide = "normal"                         # the melody is all there is
     (job.folder / "a.mid").write_bytes(silence(data, () if guide == "normal" else song.guide))
-    level = _synthesize(job, "a", sf2, cpus)
+    apart = guide == "low" and song.guide
+    if apart:
+        # On its own, because files differ by 20 dB in how loud it is. One that is already soft stays as it is.
+        (job.folder / "g.mid").write_bytes(silence(data, song.others))
+    with ThreadPoolExecutor(2) as pool:
+        guide_level = pool.submit(_synthesize, job, "g", sf2, 1) if apart else None
+        level = _synthesize(job, "a", sf2, cpus)
     if level <= -60:
         raise RuntimeError("the generated audio is silent")
     inputs, mix = ["-i", "a.wav"], "[0:a]"
-    if guide == "low" and song.guide:
-        # On its own, because files differ by 20 dB in how loud it is. One that is already soft stays as it is.
-        (job.folder / "g.mid").write_bytes(silence(data, song.others))
-        gain = min(0, level + GUIDE_LOW - _synthesize(job, "g", sf2, cpus))
+    if apart:
+        gain = min(0, level + GUIDE_LOW - guide_level.result())
         inputs += ["-i", "g.wav"]
         mix = f"[1:a]volume={gain:.2f}dB[g];[0:a][g]amix=inputs=2:normalize=0,"
     job.run(["ffmpeg", "-v", "error", "-y", *inputs, "-filter_complex",
@@ -570,6 +613,12 @@ def choose_encoder(wanted, works=encoder_works):
     return "cpu"
 
 
+def _sum(terms):
+    """Add expressions two by two: ffmpeg refuses 'a+b+c...' with more than about 100 of them, which it nests in each other."""
+    half = len(terms) // 2
+    return f"({_sum(terms[:half])}+{_sum(terms[half:])})" if half else terms[0]
+
+
 def _select(changes, first_frame, frames, most=400):
     """Expression for ffmpeg's select filter: the frames of this segment in which the still text changes, or a few more."""
     # The first starts the segment and the last ends it: without the last one ffmpeg would wait for another forever.
@@ -583,7 +632,7 @@ def _select(changes, first_frame, frames, most=400):
             else:
                 runs.append([n, n])
         if len(runs) <= most:                    # Windows limits the length of a command
-            return "+".join(f"between(n,{a},{b})" for a, b in runs)
+            return _sum([f"between(n,{a},{b})" for a, b in runs])
         gap *= 2
 
 

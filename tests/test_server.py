@@ -157,6 +157,22 @@ class ConvertTest(unittest.TestCase):
         short = conv._select(many, 0, 9000, most=50)
         self.assertLessEqual(short.count("between"), 50)
         self.assertLessEqual(many, chosen(short))
+        depth = max(sum((c == "(") - (c == ")") for c in short[:i]) for i in range(len(short)))
+        self.assertLess(depth, 10)               # ffmpeg refuses expressions that are nested too much
+
+    def test_split_notes_plays_each_note_once(self):
+        def track(channel, controller=b""):
+            return controller + b"".join(bytes([0, 0x90 | channel, 40 + i % 30, 90, 10, 0x80 | channel, 40 + i % 30, 0]) for i in range(300))
+
+        def notes(data):
+            return [(channel, tick, data[position - 1]) for channel, tick, position in conv._read_events(data)[4]]
+
+        body = track(0) + track(1, bytes([0, 0xB1, 126, 0])) + track(9) + b"\0\xff\x2f\0"
+        data = b"MThd" + struct.pack(">IHHH", 6, 0, 1, 480) + b"MTrk" + struct.pack(">I", len(body)) + body
+        parts = [notes(part) for part in conv.split_notes(data, 4)]
+        self.assertEqual(sorted(n for part in parts for n in part), sorted(notes(data)))
+        self.assertEqual([sum(any(n[0] == channel for n in part) for part in parts) for channel in (0, 1, 9)], [4, 1, 1])
+        self.assertEqual(conv.split_notes(data, 1), [data])
 
     def test_cancel_stops_a_running_tool(self):
         job = conv.Job()
