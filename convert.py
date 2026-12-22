@@ -454,11 +454,14 @@ class Job:
     def __init__(self):
         self.folder = None
         self.cancelled = False
+        self.steps = []                          # (what, start, end) of each tool, in seconds
+        self._started = time.monotonic()
         self._processes = set()
         self._lock = threading.Lock()
 
     def run(self, cmd):
         name = cmd[0]
+        start = time.monotonic()
         with self._lock:
             if self.cancelled:
                 raise Cancelled()
@@ -478,7 +481,12 @@ class Job:
             raise Cancelled()
         if process.returncode:
             raise RuntimeError(f"{name} failed (exit code {process.returncode}): {output.strip()[-600:]}")
+        self.steps.append((f"{name} {Path(cmd[-1]).name}", start - self._started, time.monotonic() - self._started))
         return output
+
+    def timings(self):
+        """When each tool started and ended, to see what a slow conversion waits for."""
+        return ", ".join(f"{what} {a:.1f}-{b:.1f}" for what, a, b in sorted(self.steps, key=lambda step: step[1]))
 
     def cancel(self):
         with self._lock:
@@ -774,6 +782,8 @@ def convert(source, output, sf2, cpus, encoder="cpu", job=None, guide="low", art
             _publish(job, partial, output, source_time)
         finally:
             partial.unlink(missing_ok=True)
+    log.info("steps of %s, %d CPUs, %s, SoundFont of %.0f MB: %s", source.stem, cpus, encoder,
+             sf2.stat().st_size / 1e6 if sf2 else 0, job.timings())
     return song
 
 
