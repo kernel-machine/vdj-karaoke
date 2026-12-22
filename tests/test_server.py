@@ -3,6 +3,7 @@ import hashlib
 import http.client
 import json
 import os
+import re
 import socket
 import struct
 import sys
@@ -139,6 +140,23 @@ class ConvertTest(unittest.TestCase):
                     with self.assertLogs(conv.log, "WARNING"):
                         self.assertIsNone(conv.find_tool("ffmpeg"))
                     self.assertEqual(conv.find_tool("fluidsynth"), "x.exe")
+
+    def test_still_text_is_drawn_only_when_it_changes(self):
+        lines = [[conv.Syllable(5 + 3 * i + k * 0.5, f"la{k} ", 5.4 + 3 * i + k * 0.5) for k in range(5)] for i in range(4)]
+        still, sung, changes = conv.build_ass(conv.Song(20, lines), "Artist", "Title")
+        self.assertEqual((still.count(",Current,,"), sung.count(",Sung,,"), sung.count(",Next,,")), (4, 4, 0))
+        self.assertLess(len(changes), 20 * conv.FPS / 2)
+
+        def chosen(expression):
+            return {n for a, b in re.findall(r"between\(n,(\d+),(\d+)\)", expression) for n in range(int(a), int(b) + 1)}
+
+        # A segment starts and ends with a frame of its own: without the last one ffmpeg never stops.
+        self.assertEqual(chosen(conv._select({5, 100, 101, 300}, 100, 50)), {0, 1, 49})
+        self.assertEqual(chosen(conv._select(set(), 0, 1)), {0})
+        many = set(range(0, 9000, 3))
+        short = conv._select(many, 0, 9000, most=50)
+        self.assertLessEqual(short.count("between"), 50)
+        self.assertLessEqual(many, chosen(short))
 
     def test_cancel_stops_a_running_tool(self):
         job = conv.Job()

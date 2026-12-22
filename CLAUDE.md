@@ -55,6 +55,11 @@ videos. It is meant for public release.
   GeneralUser GS was left out: its author asks not to link to the file directly. They are downloaded from their publishers, not
   redistributed; an ffmpeg already on PATH is used only if it has what a conversion needs
   (`FFMPEG_NEEDS`): other programs leave old or reduced ones there.
+- libass draws and blends all the text again on every frame, even when nothing moves: the lines that were still took half the
+  time. `build_ass` therefore makes two files: `still.ass` is drawn only on the frames where it changes, and `sung.ass` has
+  just the colours of the line being sung. Making the frames is about 4 times faster, and they look the same.
+- An image input has a time base of 1/25: without `settb` the colours advanced at 25 frames per second in a 30 fps video.
+- Faster x264 presets saved at most 10% of the encoding time and often made larger files.
 - ffmpeg's default AAC coder took longer than the whole video; `-aac_coder fast` fixed it.
 - Quick Sync saved little CPU on an i7-13700H (7-20%, against 36-56% with NVENC).
 - Drawing text on the GPU with libplacebo was not clearly faster than libass on the CPU.

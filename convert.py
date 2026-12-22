@@ -49,6 +49,7 @@ MAX_HARDWARE_JOBS = 4                            # graphics drivers limit how ma
 GUIDE = ("normal", "low", "off")                  # the instrument that plays the singer's part
 GUIDE_LOW = -15                                   # its loudness against the rest of the music, in LU
 MARK = "Made by VDJ Karaoke"                      # written in every video: only these may ever be deleted
+OUTLINE = "&H00200808"                            # colour around the letters
 CREDITS = re.compile(r"all\s*rights\s*reserved|^\s*(\(c\)|©|copyright)", re.I)
 
 
@@ -321,8 +322,13 @@ def _karaoke_tags(line, shown_at):
 
 
 def build_ass(song, artist, title):
-    style = "Arial,{},{},{},&H00200808,&H80000000,1,0,0,0,100,100,0,0,1,{},2,5,30,30,30,1"
-    out = [f"""[Script Info]
+    """Return two ASS files and the set of frames in which the first one changes.
+
+    Drawing text is slow and libass draws all of it again on every frame. So 'still' has everything that seldom changes,
+    with the line being sung as a dark shape, and is drawn only on those frames. 'sung' has just the colours of that line.
+    """
+    style = f"Arial,{{}},{{}},{{}},{OUTLINE},&H80000000,1,0,0,0,100,100,0,0,1,{{}},{{}},5,30,30,30,1"
+    header = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {W}
 PlayResY: {H}
@@ -331,18 +337,26 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding
-Style: Current,{style.format(66, '&H0000D7FF', '&H00FFFFFF', 4)}
-Style: Next,{style.format(50, '&H00D8C8C0', '&H00D8C8C0', 3)}
-Style: Title,{style.format(78, '&H00FFFFFF', '&H00FFFFFF', 4)}
-Style: Artist,{style.format(50, '&H0000D7FF', '&H0000D7FF', 3)}
+Style: Current,{style.format(66, OUTLINE, OUTLINE, 4, 2)}
+Style: Sung,{style.format(66, '&H0000D7FF', '&H00FFFFFF', 0, 0)}
+Style: Next,{style.format(50, '&H00D8C8C0', '&H00D8C8C0', 3, 2)}
+Style: Title,{style.format(78, '&H00FFFFFF', '&H00FFFFFF', 4, 2)}
+Style: Artist,{style.format(50, '&H0000D7FF', '&H0000D7FF', 3, 2)}
 
 [Events]
 Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
-"""]
+"""
+    still, sung, changes = [header], [header], set()
 
-    def add(a, b, style_name, text, layer=0):
+    def add(a, b, style_name, text, layer=0, moving=(0, 0)):
+        """'moving' is for how many seconds the text moves or fades, after it appears and before it goes."""
         if b - a >= 0.02:
-            out.append(f"Dialogue: {layer},{_timestamp(a)},{_timestamp(b)},{style_name},,0,0,0,,{text}\n")
+            when = f"Dialogue: {layer},{_timestamp(a)},{_timestamp(b)}"
+            still.append(f"{when},{style_name},,0,0,0,,{text}\n")
+            if style_name == "Current":
+                sung.append(f"{when},Sung,,0,0,0,,{text}\n")
+            for start, end in ((a, a + moving[0]), (b - moving[1], b)):      # one frame more on each side, for the rounding
+                changes.update(range(max(0, math.floor(start * FPS) - 1), math.ceil(end * FPS) + 2))
 
     lines = song.lines
     n = len(lines)
@@ -362,8 +376,8 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
 
     title_end = max(0.0, begin[0] - 0.2) if n else song.duration
     if title_end > 1:
-        add(0, title_end, "Title", f"{{\\pos({W // 2},320)\\fad(400,300)}}{_escape(title)}")
-        add(0, title_end, "Artist", f"{{\\pos({W // 2},430)\\fad(400,300)}}{_escape(artist)}")
+        add(0, title_end, "Title", f"{{\\pos({W // 2},320)\\fad(400,300)}}{_escape(title)}", moving=(0.4, 0.3))
+        add(0, title_end, "Artist", f"{{\\pos({W // 2},430)\\fad(400,300)}}{_escape(artist)}", moving=(0.4, 0.3))
 
     x = W // 2
     rows = (270, 400, 490)
@@ -371,19 +385,20 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
         new_block = i == 0 or begin[i] > finish[i - 1] + 0.01
         fade = "\\fad(250,0)" if new_block else ""
         motion = f"{fade}\\pos({x},{rows[0]})" if new_block else f"\\move({x},{rows[0] + 45},{x},{rows[0]},0,150)"
-        add(begin[i], finish[i], "Current", f"{{{motion}}}{_karaoke_tags(line, begin[i])}", 1)
+        moving = (0.25 if new_block else 0.15, 0)
+        add(begin[i], finish[i], "Current", f"{{{motion}}}{_karaoke_tags(line, begin[i])}", 1, moving)
         # The next two lines, as long as they belong to the same block.
         for k in (1, 2):
             if i + k >= n or any(begin[j] > finish[j - 1] + 0.01 for j in range(i + 1, i + k + 1)):
                 break
             text = _escape("".join(s.text for s in lines[i + k]).strip())
-            add(begin[i], finish[i], "Next", f"{{{fade}\\pos({x},{rows[k]})}}{text}")
+            add(begin[i], finish[i], "Next", f"{{{fade}\\pos({x},{rows[k]})}}{text}", moving=moving)
         if new_block:                            # countdown before the singer comes in
             start = line[0].start
             for k in (3, 2, 1):
                 if start - k >= begin[i]:
                     add(start - k, start - k + 1, "Artist", f"{{\\pos({x},170)}}{' '.join('●' * k)}")
-    return "".join(out)
+    return "".join(still), "".join(sung), changes
 
 
 # ---------------------------------------------------------------- CPU budget
@@ -555,29 +570,48 @@ def choose_encoder(wanted, works=encoder_works):
     return "cpu"
 
 
-def _render_segment(job, i, first_frame, frames, encoder):
-    # Convert the still background once, before looping it, instead of on every frame.
+def _select(changes, first_frame, frames, most=400):
+    """Expression for ffmpeg's select filter: the frames of this segment in which the still text changes, or a few more."""
+    # The first starts the segment and the last ends it: without the last one ffmpeg would wait for another forever.
+    wanted = sorted({0, frames - 1} | {n - first_frame for n in changes if first_frame <= n < first_frame + frames})
+    gap = 1
+    while True:
+        runs = []
+        for n in wanted:
+            if runs and n - runs[-1][1] <= gap:
+                runs[-1][1] = n
+            else:
+                runs.append([n, n])
+        if len(runs) <= most:                    # Windows limits the length of a command
+            return "+".join(f"between(n,{a},{b})" for a, b in runs)
+        gap *= 2
+
+
+def _render_segment(job, i, first_frame, frames, encoder, changes):
+    # Convert the still background once, before looping it, instead of on every frame. An image has a time base of 1/25:
+    # without settb the times would be rounded to 25 frames per second. 'fps' repeats the still text without drawing it again.
     job.run(["ffmpeg", "-v", "error", "-y", "-i", "bg.png", "-vf",
-             f"format=yuv420p,loop=-1:1:0,setpts=(N+{first_frame})/{FPS}/TB,ass=t.ass,setpts=N/{FPS}/TB,"
+             f"format=yuv420p,loop={frames - 1}:1:0,settb=1/{FPS},setpts=N+{first_frame},"
+             f"select='{_select(changes, first_frame, frames)}',ass=still.ass,fps={FPS},ass=sung.ass,setpts=N,"
              f"format={PIXEL_FORMATS.get(encoder, 'yuv420p')}",
              "-frames:v", frames, "-r", FPS, *ENCODERS[encoder], "-g", FPS, f"v{i}.mp4"])
 
 
-def _render_video(job, duration, cpus, encoder):
+def _render_video(job, duration, cpus, encoder, changes):
     """Render the segments in parallel and return how many there are."""
     total = round(duration * FPS)
     parts = max(1, min(8 if encoder == "cpu" else MAX_HARDWARE_JOBS, cpus, total // (FPS * 10)))
     bounds = [total * i // parts for i in range(parts + 1)]
     try:
         with ThreadPoolExecutor(parts) as pool:
-            for segment in [pool.submit(_render_segment, job, i, bounds[i], bounds[i + 1] - bounds[i], encoder) for i in range(parts)]:
+            for segment in [pool.submit(_render_segment, job, i, bounds[i], bounds[i + 1] - bounds[i], encoder, changes) for i in range(parts)]:
                 segment.result()
     except RuntimeError as e:
         if encoder == "cpu":
             raise
         # Start over: segments from different encoders cannot be joined without re-encoding.
         log.warning("%s failed, retrying on the CPU: %s", encoder, e)
-        return _render_video(job, duration, cpus, "cpu")
+        return _render_video(job, duration, cpus, "cpu", changes)
     return parts
 
 
@@ -675,11 +709,13 @@ def convert(source, output, sf2, cpus, encoder="cpu", job=None, guide="low", art
     partial = output.with_name(output.stem + ".partial.mp4")
     with tempfile.TemporaryDirectory(prefix="karaoke-", ignore_cleanup_errors=True) as t:
         job.folder = Path(t)
-        (job.folder / "t.ass").write_text(build_ass(song, artist, title), encoding="utf-8")
+        still, sung, changes = build_ass(song, artist, title)
+        (job.folder / "still.ass").write_text(still, encoding="utf-8")
+        (job.folder / "sung.ass").write_text(sung, encoding="utf-8")
         _render_background(job)
         with ThreadPoolExecutor(1) as pool:
             audio = pool.submit(_render_audio, job, source, song, sf2, cpus, guide)
-            parts = _render_video(job, song.duration, cpus, encoder)
+            parts = _render_video(job, song.duration, cpus, encoder, changes)
             audio.result()
         (job.folder / "l.txt").write_text("".join(f"file v{i}.mp4\n" for i in range(parts)))
         try:
