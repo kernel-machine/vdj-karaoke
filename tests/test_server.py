@@ -182,6 +182,17 @@ class ConvertTest(unittest.TestCase):
             job.run([sys.executable, "-c", "import time; time.sleep(30)"])
         self.assertLess(time.monotonic() - started, 10)
 
+    def test_timings_tell_when_each_tool_ran(self):
+        job = conv.Job()
+        job.run([sys.executable, "-c", "import time; time.sleep(0.3)", "v0.mp4"])
+        with self.assertRaises(RuntimeError):
+            job.run([sys.executable, "-c", "raise SystemExit(1)", "broken.wav"])
+        (what, start, end), = job.steps          # a tool that failed is not a step
+        self.assertTrue(what.endswith(" v0.mp4"))
+        self.assertGreaterEqual(end - start, 0.3)
+        job.steps = [("second", 2, 3.04), ("first", 0, 2.5)]
+        self.assertEqual(job.timings(), "first 0.0-2.5, second 2.0-3.0")
+
 
 class VideoFileTest(unittest.TestCase):
     """convert() with the real steps around the rendering, which is replaced."""

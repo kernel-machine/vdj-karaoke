@@ -62,6 +62,17 @@ videos. It is meant for public release.
 - ffmpeg 9.1 refuses an expression with more than about 100 terms added in a row ("Cannot allocate memory"): add them in pairs.
 - With fast video, FluidSynth is what a conversion waits for, and its `synth.cpu-cores` hardly helps. `split_notes` shares the
   notes of every channel among several FluidSynths. Channels with drums, mono, legato or portamento stay whole.
+- Measured on a Ryzen 9 3900XT with an RTX 3060 Ti (2026-12-22; Sandra.mid, 209 s, a 2 GB SoundFont on another drive, `--cpus 10`,
+  medians of 3). Not measured on the i7-13700H, and this Ryzen has no E-cores:
+  - With the SoundFont in the Windows file cache NVENC itself was the limit: 1 to 4 jobs took the same 7.2 s and 6-8 were slower.
+    Preset p3 instead of p4 took 5.6 s, with the same SSIM and size (total 7.4-7.5 to 6.2-6.6 s). p1 and p2 made files 16% larger
+    and saved nothing more, because the sound then ends last.
+  - The first conversion after the SoundFont leaves the cache took 10.6 s with either preset: FluidSynth waits 5 s for the drive.
+  - `MAX_SYNTHS` 1/2/4/8 finished the synthesis in 4.4/3.5/3.3/3.9 s; 8 used twice the CPU time of 4.
+  - `--cpus` 4/8/10/20 with NVENC p4: 10.7/7.6/7.4/7.6 s. The CPU encoder with 4/10/20: 18.8/10.7/9.2 s and 3-5 times the CPU time.
+  - Normal priority changed nothing on an idle computer. Writing the temporary WAV files cost at most 0.4 s, antivirus included.
+  - 10 CPUs are 5 cores with both their threads. One thread on each of 10 cores saved 0.6 s, but would leave VirtualDJ only
+    2 free cores: not done.
 - Faster x264 presets saved at most 10% of the encoding time and often made larger files.
 - ffmpeg's default AAC coder took longer than the whole video; `-aac_coder fast` fixed it.
 - Quick Sync saved little CPU on an i7-13700H (7-20%, against 36-56% with NVENC).

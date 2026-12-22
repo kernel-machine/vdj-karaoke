@@ -40,7 +40,7 @@ PROCESS_FLAGS = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0) | getattr(
 TOOL_TIMEOUT = 900       # seconds before a stuck tool is stopped
 REPLACE_TIMEOUT = 10     # seconds to wait for a player to close the video that is being rebuilt
 ENCODERS = {
-    "nvenc": ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "23"],
+    "nvenc": ["-c:v", "h264_nvenc", "-preset", "p3", "-cq", "23"],      # p4 took longer for the same picture and size
     "quicksync": ["-c:v", "h264_qsv", "-global_quality", "23"],
     "cpu": ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-threads", "2"],
 }
