@@ -32,7 +32,7 @@ import convert as conv
 import get_tools
 import live
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 HOST, PORT = "127.0.0.1", 8766
 PANEL = f"http://{HOST}:{PORT}/"
 USUAL_LENGTH = 210               # seconds, for a song that has not been read yet
