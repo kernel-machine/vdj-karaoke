@@ -65,6 +65,7 @@ videos. It is meant for public release.
 - ffmpeg 9.1 refuses an expression with more than about 100 terms added in a row ("Cannot allocate memory"): add them in pairs.
 - With fast video, FluidSynth is what a conversion waits for, and its `synth.cpu-cores` hardly helps. `split_notes` shares the
   notes of every channel among several FluidSynths. Channels with drums, mono, legato or portamento stay whole.
+  `MAX_SYNTHS` is 1 all the same, to save memory: see the i7-13700H below. The measurements before that decision used 4.
 - Measured on a Ryzen 9 3900XT with an RTX 3060 Ti (2026-12-22; Sandra.mid, 209 s, a 2 GB SoundFont on another drive, `--cpus 10`,
   medians of 3). This Ryzen has no E-cores; the i7-13700H is below:
   - With the SoundFont in the Windows file cache NVENC itself was the limit: 1 to 4 jobs took the same 7.2 s and 6-8 were slower.
@@ -89,6 +90,9 @@ videos. It is meant for public release.
   - 10 CPUs are the 8 E-cores and both threads of one P-core. Only E-cores 9.2 s, 10 threads of P-cores 5.8 s: it would take them from
     VirtualDJ, so not done. `--cpus` 4/8/10/20: 10.7/9.0/7.0/5.5 s.
   - `MAX_SYNTHS` 1/2/4/8: 7.4/6.9/6.8/7.9 s. `MAX_HARDWARE_JOBS` 1/2/4: 8.3/7.0/6.8 s. p3 and p4: 6.8 and 7.0 s. CPU encoder: 10.2 s.
+  - Every FluidSynth loads the instruments again. NVENC, whole conversion: `main` 8.8 s, 33 CPU seconds and 1.8 GB more memory in use at the
+    peak; this branch with `MAX_SYNTHS` 1: 7.3 s, 20 and 1.8 GB; 2: 6.8 s, 22 and 2.3 GB; 4: 6.8 s, 26 and 3.3 GB. So it is 1. With it the
+    sound differs from that of `main` by as much as two conversions of `main` do (38 dB below the music), with the same loudness and peak.
   - Neither normal priority (6.8 s) nor a SoundFont out of the file cache made a difference on mains.
   - Quick Sync with `-preset veryfast`: 11.8 to 10.5 s on mains, nothing on battery, SSIM 0.9998, files 1% larger. Not done.
   - NVENC against Quick Sync, whole conversion with AAC: 6.7 and 11.9 s, 26 and 41 CPU seconds (video alone 10 and 21), 3.3 and 3.1 GB more

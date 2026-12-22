@@ -47,7 +47,7 @@ ENCODERS = {                                     # "auto" takes the first that w
 PIXEL_FORMATS = {"quicksync": "nv12"}            # yuv420p for the others
 MAX_HARDWARE_JOBS = 4                            # graphics drivers limit how many videos are encoded at once
 JOINING = (65, 68, 84, 126)                       # MIDI controllers: portamento, legato, portamento from, mono
-MAX_SYNTHS = 4                                    # each one loads the instruments again
+MAX_SYNTHS = 1                                    # more save under 1 s, but each one loads the instruments again
 GUIDE = ("normal", "low", "off")                  # the instrument that plays the singer's part
 GUIDE_LOW = -15                                   # its loudness against the rest of the music, in LU
 MARK = "Made by VDJ Karaoke"                      # written in every video: only these may ever be deleted
@@ -565,7 +565,7 @@ def _synthesize(job, name, sf2, cpus):
         if not (job.folder / f"{part}.wav").exists():
             raise RuntimeError("FluidSynth produced no audio")
 
-    # Several synthesizers with a part of the notes each: one alone uses little more than one CPU.
+    # With more than one synthesizer each plays a part of the notes: one alone uses little more than one CPU.
     parts = []
     for i, data in enumerate(split_notes((job.folder / f"{name}.mid").read_bytes(), min(MAX_SYNTHS, cpus))):
         parts.append(f"{name}{i}")
