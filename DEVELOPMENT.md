@@ -83,7 +83,7 @@ Name files `Artist - Title.mid` to get the right title screen. Videos are writte
 
 | Option | Effect |
 | --- | --- |
-| `--encoder NAME` | `auto` (default), `nvenc`, `quicksync` or `cpu`. Falls back to the CPU when the hardware is missing or fails |
+| `--encoder NAME` | `auto` (default: the first that works of NVENC, Quick Sync and the CPU), `nvenc`, `quicksync` or `cpu`. Falls back to the CPU when the hardware is missing or fails |
 | `--cpus N` | Logical CPUs to use, least powerful first (default: 4) |
 | `--fast` | Use every CPU. Quicker, but do not run it during a live set |
 | `--guide LEVEL` | `normal`, `low` (default) or `off`: the melody that doubles the singer, when it is recognised |

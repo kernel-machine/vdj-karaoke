@@ -104,5 +104,7 @@ videos. It is meant for public release.
   - After some minutes of continuous conversions the CPU fell to its base speed (7-9 s instead of 5-7): pause between measurements.
 - Faster x264 presets saved at most 10% of the encoding time and often made larger files.
 - ffmpeg's default AAC coder took longer than the whole video; `-aac_coder fast` fixed it.
-- Quick Sync saved little CPU on an i7-13700H (7-20%, against 36-56% with NVENC).
+- `auto` tries NVENC, Quick Sync and the CPU in this order. Quick Sync was left out while drawing the text took most of the CPU time (it
+  saved 7-20% on an i7-13700H). Since `still.ass` it saves 40%: 40 CPU seconds against 68 for Sandra.mid, 12.0 s against 9.6. Not tried on
+  a computer without NVIDIA, where VirtualDJ would use the same Intel graphics.
 - Drawing text on the GPU with libplacebo was not clearly faster than libass on the CPU.

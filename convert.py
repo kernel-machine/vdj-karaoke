@@ -39,7 +39,7 @@ LOUDNESS = -14.0      # integrated loudness (LUFS), the same for every song
 PROCESS_FLAGS = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
 TOOL_TIMEOUT = 900       # seconds before a stuck tool is stopped
 REPLACE_TIMEOUT = 10     # seconds to wait for a player to close the video that is being rebuilt
-ENCODERS = {
+ENCODERS = {                                     # "auto" takes the first that works
     "nvenc": ["-c:v", "h264_nvenc", "-preset", "p3", "-cq", "23"],      # p4 took longer for the same picture and size
     "quicksync": ["-c:v", "h264_qsv", "-global_quality", "23"],
     "cpu": ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-threads", "2"],
@@ -622,13 +622,11 @@ def encoder_works(encoder):
 
 def choose_encoder(wanted, works=encoder_works):
     """Resolve 'auto' and replace unavailable hardware with the CPU."""
-    if wanted == "cpu":
-        return "cpu"
-    encoder = "nvenc" if wanted == "auto" else wanted
-    if works(encoder):
-        return encoder
-    if wanted != "auto":
-        log.warning("%s is not available on this computer: using the CPU", encoder)
+    if wanted == "auto":
+        return next((name for name in ENCODERS if name == "cpu" or works(name)), "cpu")
+    if wanted == "cpu" or works(wanted):
+        return wanted
+    log.warning("%s is not available on this computer: using the CPU", wanted)
     return "cpu"
 
 
@@ -806,7 +804,7 @@ def main():
     p.add_argument("--output", type=Path, default=BASE / "Karaoke Videos")
     p.add_argument("--sf2", type=Path, help="SoundFont to use (default: the first .sf2 in this folder)")
     p.add_argument("--force", action="store_true", help="rebuild videos that already exist")
-    p.add_argument("--encoder", choices=["auto", *ENCODERS], default="auto", help="video encoder (default: auto, NVENC if available, else CPU)")
+    p.add_argument("--encoder", choices=["auto", *ENCODERS], default="auto", help="video encoder (default: auto, the first available of NVENC, Quick Sync and CPU)")
     p.add_argument("--guide", choices=GUIDE, default="low", help="level of the melody that doubles the singer (default: low)")
     p.add_argument("--cpus", type=int, default=4, help="logical CPUs to use, least powerful first (default: 4)")
     p.add_argument("--fast", action="store_true", help="use every CPU; do not run this during a live set")

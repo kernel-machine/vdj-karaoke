@@ -198,6 +198,17 @@ class ConvertTest(unittest.TestCase):
         finally:
             process.communicate(b"\n")
 
+    def test_automatic_encoder_prefers_the_hardware(self):
+        def chosen(wanted, *available):
+            return conv.choose_encoder(wanted, lambda name: name in available)
+
+        self.assertEqual(chosen("auto", "nvenc", "quicksync"), "nvenc")
+        self.assertEqual(chosen("auto", "quicksync"), "quicksync")
+        self.assertEqual(chosen("auto"), "cpu")
+        self.assertEqual(chosen("cpu", "nvenc", "quicksync"), "cpu")
+        with self.assertLogs(conv.log, "WARNING"):       # what the user chose is not replaced by other hardware
+            self.assertEqual(chosen("nvenc", "quicksync"), "cpu")
+
     def test_timings_tell_when_each_tool_ran(self):
         job = conv.Job()
         job.run([sys.executable, "-c", "import time; time.sleep(0.3)", "v0.mp4"])
